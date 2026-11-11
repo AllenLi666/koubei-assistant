@@ -1,0 +1,264 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>企业知识库方案</title><style>
+@page { size: A4; margin: 20mm 18mm 20mm 18mm; }
+:root{ --ink:#1D2620; --muted:#5B675F; --line:#D6DDD5; --accent:#2F7A4D; --soft:#E6F1E9; --warn:#B8432C; --amber:#B7791F; --blue:#2360C4; }
+*{ box-sizing:border-box; }
+body{ margin:0; font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif; color:var(--ink); font-size:10pt; line-height:1.62; }
+h1{ font-size:20pt; margin:0 0 6pt; line-height:1.3; }
+h2{ font-size:15pt; color:var(--accent); margin:0 0 10pt; padding-bottom:4pt; border-bottom:1.5pt solid var(--accent); break-after:avoid; }
+h3{ font-size:12pt; margin:14pt 0 6pt; break-after:avoid; }
+p{ margin:0 0 8pt; text-align:justify; }
+ul,ol{ margin:0 0 8pt; padding-left:18pt; } li{ margin:2pt 0; }
+table{ width:100%; border-collapse:collapse; margin:4pt 0 10pt; font-size:9pt; line-height:1.5; break-inside:auto; }
+th,td{ border:0.6pt solid var(--line); padding:3.5pt 6pt; text-align:left; vertical-align:top; }
+th{ background:var(--soft); font-weight:700; }
+tr{ break-inside:avoid; } table{ break-inside:avoid; }
+.section{ break-before:page; }
+.lead{ font-size:11pt; background:var(--soft); border-left:3pt solid var(--accent); padding:8pt 12pt; margin:0 0 12pt; }
+.note{ font-size:9pt; color:var(--muted); }
+.tag{ display:inline-block; font-size:8.5pt; padding:0 5pt; border-radius:3pt; border:0.6pt solid var(--line); color:var(--muted); }
+.ok{ color:var(--accent); font-weight:700; } .todo{ color:var(--amber); font-weight:700; } .risk{ color:var(--warn); font-weight:700; }
+figure{ margin:6pt 0 14pt; break-inside:avoid; } figcaption{ font-size:9pt; color:var(--muted); text-align:center; margin-top:4pt; }
+svg text{ font-family:"Noto Sans CJK SC",sans-serif; }
+.cover{ height:250mm; display:flex; flex-direction:column; justify-content:space-between; }
+.cover .top{ margin-top:40mm; }
+.cover .kicker{ color:var(--accent); font-weight:700; letter-spacing:2pt; font-size:10pt; }
+.cover h1{ font-size:28pt; margin:10pt 0 8pt; }
+.cover .sub{ font-size:13pt; color:var(--muted); }
+.cover .meta{ font-size:10pt; color:var(--muted); border-top:0.6pt solid var(--line); padding-top:10pt; }
+.toc{ font-size:11pt; line-height:2.1; } .toc span{ color:var(--muted); }
+.two{ display:grid; grid-template-columns:1fr 1fr; gap:12pt; }
+.box{ border:0.6pt solid var(--line); border-radius:4pt; padding:8pt 10pt; }
+.box b{ display:block; margin-bottom:3pt; }
+code{ font-family:"Noto Sans Mono CJK SC",monospace; font-size:9pt; background:#F2F4F1; padding:0 3pt; border-radius:2pt; }
+</style></head><body><!-- 封面 -->
+<div class="cover">
+  <div class="top">
+    <div class="kicker">方案 · v0.1</div>
+    <h1>企业知识库方案<br>让差评整改方法落到实处</h1>
+    <div class="sub">基于企业自身业务生成整改方法，并让知识库自动运转、越用越准</div>
+  </div>
+  <div class="meta">
+    编写日期：2026 年 11 月 12 日<br>
+    适用范围：大树口碑助手（大树餐厅试点），同样适用于行业通用版<br>
+    说明：文中的菜品、标准、数字均为格式示例，不是大树餐厅的实际标准；排期为建议。
+  </div>
+</div>
+
+<!-- 1 -->
+<div class="section">
+<h2>1. 问题：为什么 AI 的整改方法太宽泛</h2>
+<p class="lead">结论：AI 不知道企业自己的标准，又被规定不许编造数字，所以只能写“按门店出品标准核对”这类笼统的话。要给出实质性的方法，就得把企业自己的标准、做法和经验交给 AI——这就是知识库。</p>
+
+<h3>试点中看到的两类问题</h3>
+<table>
+<tr><th style="width:22%">阶段</th><th>AI 的表现</th><th style="width:30%">问题</th></tr>
+<tr><td>未加限制时</td><td>“咖喱酱汁用量标准：每份≥180g”“出餐时效≤12 分钟”“赠送柠檬水”</td><td>数字和承诺都是 AI 编的，店长照做会出错</td></tr>
+<tr><td>加了“不许编造”后</td><td>“厨师长按门店出品标准复核咖喱面包鸡，拍照回传”</td><td>不再编造，但太笼统，店长不知道具体查什么</td></tr>
+</table>
+<p>这两种情况的根源相同：AI 手里只有通用常识，没有企业的业务知识。</p>
+
+<h3>有知识库之后的效果（示例）</h3>
+<table>
+<tr><th style="width:18%"></th><th>整改方法</th></tr>
+<tr><td>现在</td><td>厨师长午市前按门店出品标准复核咖喱面包鸡，拍照回传</td></tr>
+<tr><td>有知识库后</td><td>1. 厨师长午市前按《咖喱面包鸡出品标准卡》第 3 条复核酱汁配比，试做一份拍照回传<br>
+2. 前厅主管检查“面包上桌前不得提前浸泡”（标准卡第 5 条）是否执行，班前会强调<br>
+<span class="note">依据：出品标准卡 v2；相似案例：A 店 10 月同类问题按此整改后 30 天未复发</span></td></tr>
+</table>
+<p class="note">表中标准卡名称、条款序号为示例。</p>
+<p>区别在于三点：<b>有出处</b>（引用企业自己的标准，店长和督导可以核对）、<b>有具体检查点</b>（查什么、看哪一条）、<b>有成功经验</b>（别的门店怎么改好的）。</p>
+</div>
+
+<!-- 2 -->
+<div class="section">
+<h2>2. 知识库里放什么</h2>
+<p>分三层，生成整改方法时按 门店 → 品牌 → 行业 的优先级取用。</p>
+<table>
+<tr><th style="width:12%">层级</th><th style="width:18%">内容</th><th>举例</th><th style="width:20%">来源</th></tr>
+<tr><td rowspan="2"><b>品牌层</b><br><span class="note">核心</span></td><td>出品标准</td><td>每道菜的配料比例、制作要点、出餐时限、常见问题与原因</td><td>研发、厨务现有的出品标准卡</td></tr>
+<tr><td>服务与卫生 SOP</td><td>取号叫号流程、餐具消毒与检查、高峰排班、投诉处理流程</td><td>运营、品牌部的 SOP 和培训手册</td></tr>
+<tr><td><b>品牌层</b></td><td>问题对策库</td><td>问题 → 常见原因 → 标准动作 → 负责岗位 → 凭证要求</td><td>品牌部先写，系统持续补充</td></tr>
+<tr><td><b>门店层</b></td><td>门店档案</td><td>取号方式、桌型、高峰时段、是否在装修、特殊菜单</td><td>区域经理</td></tr>
+<tr><td><b>案例层</b></td><td>历史案例</td><td>某条差评 → 怎么整改的 → 是否验收通过 → 30 天内是否复发</td><td><b>系统自动积累</b></td></tr>
+<tr><td><b>行业层</b></td><td>通用对策基线</td><td>餐饮常见问题的一般原因和处理方式（不含任何品牌数据）</td><td>产品自带</td></tr>
+</table>
+
+<h3>一条知识条目的格式</h3>
+<p>为了让 AI 能检索、能引用、能统计效果，每条知识都按统一格式记录：</p>
+<table>
+<tr><th style="width:20%">字段</th><th>说明</th><th style="width:34%">示例</th></tr>
+<tr><td>编号</td><td>唯一编号，AI 引用时用</td><td>KB-出品-012</td></tr>
+<tr><td>适用菜品</td><td>可多个；通用条目留空</td><td>咖喱面包鸡</td></tr>
+<tr><td>适用问题类型</td><td>与差评分类一致</td><td>出品</td></tr>
+<tr><td>关键词</td><td>顾客常用说法，用于匹配</td><td>偏甜、太腻、面包泡软、咖喱少</td></tr>
+<tr><td>标准依据</td><td>企业文件名称和条款</td><td>《咖喱面包鸡出品标准卡》第 3、5 条</td></tr>
+<tr><td>常见原因</td><td>可能的原因清单</td><td>酱汁配比不对；面包提前浸泡；出餐等待过久</td></tr>
+<tr><td>标准动作</td><td>谁、何时、做什么、查哪一条</td><td>厨师长午市前复核配比并试做一份</td></tr>
+<tr><td>凭证</td><td>做完要回传什么</td><td>试做照片 + 对照说明</td></tr>
+<tr><td>适用门店</td><td>全部，或指定门店</td><td>全部</td></tr>
+<tr><td>版本 / 维护人</td><td>谁在什么时候改的</td><td>v2，品牌部，2026-11</td></tr>
+<tr><td>有效性</td><td>系统自动统计</td><td>使用 12 次，验收通过 11 次，30 天复发 2 次</td></tr>
+</table>
+<p class="note">示例内容为格式演示，不代表实际标准。</p>
+</div>
+
+<!-- 3 -->
+<div class="section">
+<h2>3. 每天怎么用：检索 → 生成 → 校验</h2>
+<figure>
+<svg viewBox="0 0 680 250" width="84%" style="display:block;margin:0 auto" role="img" aria-label="每条差评的处理流程">
+  <defs><marker id="b1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6B7A70"/></marker></defs>
+  <g font-size="11" fill="#1D2620" text-anchor="middle">
+   <rect x="10" y="20" width="120" height="60" rx="6" fill="#E6F1E9" stroke="#2F7A4D"/><text x="70" y="45" font-weight="700">差评进来</text><text x="70" y="64" font-size="10" fill="#5B675F">门店、星级、原文</text>
+   <rect x="150" y="20" width="120" height="60" rx="6" fill="#fff" stroke="#6B7A70"/><text x="210" y="45" font-weight="700">① 识别</text><text x="210" y="64" font-size="10" fill="#5B675F">问题类型、菜品、关键词</text>
+   <rect x="290" y="20" width="120" height="60" rx="6" fill="#fff" stroke="#6B7A70"/><text x="350" y="45" font-weight="700">② 检索</text><text x="350" y="64" font-size="10" fill="#5B675F">取出相关知识条目</text>
+   <rect x="430" y="20" width="120" height="60" rx="6" fill="#fff" stroke="#6B7A70"/><text x="490" y="45" font-weight="700">③ 生成</text><text x="490" y="64" font-size="10" fill="#5B675F">只基于取到的内容</text>
+   <rect x="570" y="20" width="100" height="60" rx="6" fill="#fff" stroke="#6B7A70"/><text x="620" y="45" font-weight="700">④ 校验</text><text x="620" y="64" font-size="10" fill="#5B675F">程序检查</text>
+   <rect x="430" y="150" width="240" height="60" rx="6" fill="#E8EFFB" stroke="#2360C4"/><text x="550" y="175" font-weight="700">派发给店长</text><text x="550" y="194" font-size="10" fill="#5B675F">整改方法 + 引用的条目编号</text>
+   <rect x="150" y="150" width="240" height="60" rx="6" fill="#FDF3E3" stroke="#B7791F"/><text x="270" y="175" font-weight="700">标注“待补充标准”</text><text x="270" y="194" font-size="10" fill="#5B675F">知识库没有依据时，不硬编</text>
+  </g>
+  <g fill="none" stroke="#6B7A70" stroke-width="1.2">
+   <path d="M130 50H148" marker-end="url(#b1)"/><path d="M270 50H288" marker-end="url(#b1)"/><path d="M410 50H428" marker-end="url(#b1)"/><path d="M550 50H568" marker-end="url(#b1)"/>
+   <path d="M620 80V148" marker-end="url(#b1)"/><path d="M350 80V148" marker-end="url(#b1)" stroke-dasharray="4 3"/>
+   <path d="M390 180H428" marker-end="url(#b1)"/>
+  </g>
+  <g font-size="10" fill="#5B675F"><text x="356" y="118">没取到依据</text><text x="626" y="118">不通过则重写</text></g>
+</svg>
+<figcaption>图 1　每条差评的处理流程</figcaption>
+</figure>
+
+<h3>① 识别</h3>
+<p>AI 先从差评里识别出：问题类型（出品、服务、卫生……）、涉及的菜品、顾客用的关键词（“偏甜”“泡软了”“没人理”）。菜品名称对照企业菜单做标准化，避免“咖喱鸡”“面包鸡”对不上。</p>
+
+<h3>② 检索：按什么规则取知识</h3>
+<table>
+<tr><th style="width:6%">#</th><th>规则</th></tr>
+<tr><td>1</td><td>先按“菜品 + 问题类型”精确匹配，再按关键词匹配</td></tr>
+<tr><td>2</td><td>同时取三类内容：标准与对策（怎么做）、门店档案（这家店的情况）、相似成功案例（别的店怎么改好的）</td></tr>
+<tr><td>3</td><td>门店层优先于品牌层，品牌层优先于行业层；同一问题只取有效性最高的 3–5 条</td></tr>
+<tr><td>4</td><td>过去 30 天同店同类问题出现过：同时取出上次的整改方法，提示“上次的方法没管用，要查根因”</td></tr>
+</table>
+<p class="note">知识库在几千条以内时，用关键词和标签匹配就够了，不需要专门的向量数据库；条目多了再引入语义检索。</p>
+
+<h3>③ 生成：给 AI 的规则</h3>
+<ul>
+<li>整改方法<b>只能基于检索到的条目</b>，每条方法后面注明引用的条目编号；</li>
+<li>取到的内容不够时，写出能做的部分，其余标注“待补充标准”，不编造；</li>
+<li>结合门店档案调整动作，例如该店只能线下取号，就不让店长去“检查线上取号”；</li>
+<li>复发的差评，方法要从“重复上次动作”升级为“查根因”。</li>
+</ul>
+
+<h3>④ 校验：程序检查，不靠 AI 自觉</h3>
+<table>
+<tr><th style="width:24%">检查项</th><th>规则</th><th style="width:22%">不通过怎么办</th></tr>
+<tr><td>数字有出处</td><td>整改方法里的克重、时长、温度、比例等数字，必须在引用的条目里出现</td><td>让 AI 重写；仍不通过就去掉该数字</td></tr>
+<tr><td>引用存在</td><td>引用的条目编号必须真实存在</td><td>重写</td></tr>
+<tr><td>不做承诺</td><td>不出现赠送、折扣、免单、补偿</td><td>直接拦截</td></tr>
+<tr><td>可执行</td><td>每条写明负责岗位，不超过 40 字</td><td>重写</td></tr>
+</table>
+</div>
+
+<!-- 4 -->
+<div class="section">
+<h2>4. 怎么自动运转：越用越准的闭环</h2>
+<p class="lead">知识库不是一次建好就不动了。每天的差评和执行结果自动补充、修正它；品牌部每周只花少量时间审核系统提出的修改。</p>
+<figure>
+<svg viewBox="0 0 680 312" width="84%" style="display:block;margin:0 auto" role="img" aria-label="知识库自动运转闭环">
+  <defs><marker id="b2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6B7A70"/></marker></defs>
+  <g font-size="11" fill="#1D2620" text-anchor="middle">
+   <rect x="10" y="20" width="150" height="56" rx="6" fill="#E6F1E9" stroke="#2F7A4D"/><text x="85" y="43" font-weight="700">知识库</text><text x="85" y="62" font-size="10" fill="#5B675F">标准、对策、档案、案例</text>
+   <rect x="200" y="20" width="150" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="275" y="43" font-weight="700">每天：生成整改方法</text><text x="275" y="62" font-size="10" fill="#5B675F">注明引用条目</text>
+   <rect x="390" y="20" width="130" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="455" y="43" font-weight="700">店长执行</text><text x="455" y="62" font-size="10" fill="#5B675F">回传凭证</text>
+   <rect x="550" y="20" width="120" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="610" y="43" font-weight="700">验收</text><text x="610" y="62" font-size="10" fill="#5B675F">通过 / 退回</text>
+   <rect x="550" y="120" width="120" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="610" y="143" font-weight="700">30 天观察</text><text x="610" y="162" font-size="10" fill="#5B675F">是否复发</text>
+   <rect x="300" y="120" width="220" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="410" y="143" font-weight="700">自动打分、自动沉淀案例</text><text x="410" y="162" font-size="10" fill="#5B675F">每条对策：使用次数、通过率、复发率</text>
+   <rect x="10" y="220" width="400" height="60" rx="6" fill="#E8EFFB" stroke="#2360C4"/><text x="210" y="244" font-weight="700">每周一：给品牌部的三份清单</text><text x="210" y="264" font-size="10" fill="#5B675F">知识缺口 · 对策复盘 · 新案例待确认</text>
+   <rect x="450" y="220" width="220" height="60" rx="6" fill="#FDF3E3" stroke="#B7791F"/><text x="560" y="244" font-weight="700">品牌部审核</text><text x="560" y="264" font-size="10" fill="#5B675F">补标准、改对策、确认案例</text>
+  </g>
+  <g fill="none" stroke="#6B7A70" stroke-width="1.2">
+   <path d="M160 48H198" marker-end="url(#b2)"/><path d="M350 48H388" marker-end="url(#b2)"/><path d="M520 48H548" marker-end="url(#b2)"/>
+   <path d="M610 76V118" marker-end="url(#b2)"/><path d="M550 148H522" marker-end="url(#b2)"/>
+   <path d="M410 176V198H210V218" marker-end="url(#b2)"/><path d="M410 250H448" marker-end="url(#b2)"/>
+   <path d="M560 280V296H4V48H8" marker-end="url(#b2)" stroke-dasharray="4 3"/>
+  </g>
+  <text x="300" y="308" font-size="10" fill="#5B675F" text-anchor="middle">审核后更新知识库</text>
+</svg>
+<figcaption>图 2　知识库自动运转闭环</figcaption>
+</figure>
+
+<h3>系统自动做的事</h3>
+<table>
+<tr><th style="width:22%">动作</th><th>具体做法</th></tr>
+<tr><td>给对策打分</td><td>每条对策被引用后，记录验收是否通过、30 天内是否复发；自动算出通过率和复发率，检索时优先用效果好的</td></tr>
+<tr><td>沉淀案例</td><td>验收通过且 30 天未复发的整改，自动生成一条“案例”草稿：问题、门店、做法、凭证照片</td></tr>
+<tr><td>发现知识缺口</td><td>统计本周哪些问题因为没有依据被标了“待补充标准”，按出现次数排序</td></tr>
+<tr><td>发现失效对策</td><td>复发率高、退回多的对策，标为“建议修改”</td></tr>
+<tr><td>发现品牌层问题</td><td>同一菜品、同一问题在多家门店同时出现，提示是标准或配方问题，而不是某个店长执行不到位</td></tr>
+</table>
+
+<h3>每周一给品牌部的三份清单</h3>
+<table>
+<tr><th style="width:22%">清单</th><th>内容</th><th style="width:26%">品牌部要做的</th></tr>
+<tr><td>知识缺口</td><td>本周“待补充标准”的问题，按次数排序，附典型差评原文</td><td>补充标准或对策</td></tr>
+<tr><td>对策复盘</td><td>复发率高、退回多的对策，附复发的差评</td><td>修改或停用</td></tr>
+<tr><td>新案例待确认</td><td>系统自动生成的成功案例草稿</td><td>确认后入库，可去掉不合适的</td></tr>
+</table>
+<p>品牌部审核后，知识库立即更新，第二天的整改方法就用新版本。<b>系统只提建议，入库由人确认</b>，避免错误经验被放大。</p>
+</div>
+
+<!-- 5 -->
+<div class="section">
+<h2>5. 怎么起步：先抓高频问题</h2>
+<p>不用一开始就把所有标准都整理出来，按“二八原则”先覆盖最常见的问题。</p>
+<table>
+<tr><th style="width:6%">步</th><th>做什么</th><th style="width:18%">谁做</th><th style="width:20%">建议时间</th></tr>
+<tr><td>1</td><td>下载最近 90 天全部评价，按 门店 × 菜品 × 问题类型 统计，出《高频问题分析报告》：哪些问题最多、哪些是多店共性、哪些集中在个别门店</td><td>系统（开发）</td><td>1 周</td></tr>
+<tr><td>2</td><td>品牌部收集现有资料：出品标准卡、服务与卫生 SOP、培训手册、菜单（Word、PDF、Excel、照片都可以）</td><td>品牌部</td><td>与第 1 步同时</td></tr>
+<tr><td>3</td><td>系统把现有资料自动拆成知识条目草稿（按菜品和问题归类、抽取标准动作）</td><td>系统</td><td>1 周</td></tr>
+<tr><td>4</td><td>品牌部针对<b>前 20 个高频问题</b>审核和补充条目，区域经理补充门店档案</td><td>品牌部、区域经理</td><td>1–2 周</td></tr>
+<tr><td>5</td><td>在试点门店上线，与现在的方法对比：店长是否觉得更具体、验收通过率、复发率</td><td>系统 + 试点门店</td><td>2 周</td></tr>
+<tr><td>6</td><td>进入每周闭环，逐步覆盖其余问题</td><td>品牌部</td><td>持续</td></tr>
+</table>
+<p class="note">时间为建议，取决于资料现成程度。从大树的数据看，出品类问题占中差评的大头，且集中在少数招牌菜，前 20 个问题预计能覆盖大部分差评（以第 1 步的分析结果为准）。</p>
+
+<h3>知识库放在哪里</h3>
+<table>
+<tr><th style="width:24%">阶段</th><th>存放方式</th><th style="width:34%">原因</th></tr>
+<tr><td>起步（几百条）</td><td>钉钉 AI 表格：一行一个条目，品牌部直接在钉钉里编辑；系统每天自动同步到服务器</td><td>品牌部不用学新工具；改了第二天就生效</td></tr>
+<tr><td>规模化</td><td>管理后台内置知识库编辑器，支持版本、审核、按门店生效</td><td>多品牌、条目多时更好管理</td></tr>
+</table>
+<p>企业资料只存放在企业自己的服务器和阿里云上，模型调用使用阿里云百炼（数据不出境）。</p>
+</div>
+
+<!-- 6 -->
+<div class="section">
+<h2>6. 分工与需要准备的</h2>
+<h3>分工</h3>
+<table>
+<tr><th style="width:18%">角色</th><th>职责</th><th style="width:24%">投入（建议）</th></tr>
+<tr><td>品牌部</td><td>知识库负责人：提供资料、审核条目、每周处理三份清单</td><td>起步期每周 1–2 天；之后每周约半天</td></tr>
+<tr><td>研发 / 厨务</td><td>确认出品标准条目准确</td><td>按需</td></tr>
+<tr><td>区域经理</td><td>维护门店档案；验收时反馈“方法是否可行”</td><td>每月少量</td></tr>
+<tr><td>店长</td><td>执行并回传；可对方法点“不可行”并说明原因</td><td>无额外负担</td></tr>
+<tr><td>系统（开发）</td><td>分析报告、资料拆分、检索与生成、校验、打分、三份清单</td><td>—</td></tr>
+</table>
+
+<h3>需要你确认和准备的</h3>
+<ol>
+<li><b>知识库负责人</b>：建议品牌部牵头，指定一名对接人。</li>
+<li><b>现有资料</b>：出品标准卡、SOP、培训手册、菜单的电子版。没有电子版的，拍照也可以。</li>
+<li><b>是否先做《高频问题分析报告》</b>：需要在服务器上补下载最近 90 天的评价（每天一个文件，约需 1–2 小时跑完），报告也可以拿给老板和品牌部，说明为什么要建知识库、先建哪些。</li>
+<li><b>店长反馈入口</b>：是否允许店长对整改方法标“不可行”。建议允许，这是发现对策问题最快的信号。</li>
+</ol>
+
+<h3>衡量效果的指标</h3>
+<table>
+<tr><th style="width:30%">指标</th><th>说明</th></tr>
+<tr><td>有依据的方法占比</td><td>整改方法中引用了知识条目的比例，目标逐月上升</td></tr>
+<tr><td>知识缺口数</td><td>每周“待补充标准”的问题数，目标逐月下降</td></tr>
+<tr><td>验收通过率</td><td>知识库上线前后对比</td></tr>
+<tr><td>30 天复发率</td><td>知识库上线前后对比，最终看这个</td></tr>
+<tr><td>店长“不可行”反馈率</td><td>越低说明方法越贴合实际</td></tr>
+</table>
+</div>
+</body></html>
