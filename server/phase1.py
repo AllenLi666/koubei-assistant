@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""
+大树口碑助手 · 第一期：中差评 AI 分类 + 派发 + 执行台账
+
+读取每日下载的评价（data/点评美团评价_YYYY-MM-DD.json），做四件事：
+  1. 评价存入本地数据库（data/koubei.db），按评价 ID 去重
+  2. 3.5 星及以下全部处理；4–4.5 星由 AI 判断有没有指出具体问题
+  3. 通义千问给出：问题类型、严重程度、整改方法、凭证要求、回复话术、是否需要申诉
+  4. 发钉钉：
+       发到哪里（DISPATCH_CHANNEL）：配置了群机器人（DINGTALK_GROUP_WEBHOOK）就发到钉钉群，否则私聊
+       测试模式（DISPATCH_MODE=test，默认）：发群但不 @ 任何人；私聊则只发给你
+       正式模式（DISPATCH_MODE=live）：发群并 @ 对应店长；私聊则发给店长本人
+     同时更新执行台账 data/执行台账.csv
+
+用法：
+  ./process.sh                         # 处理昨天
+  ./process.sh --date 2026-11-09       # 处理某一天（该天的评价文件要已下载）
+  ./process.sh --date 近7天
+  ./process.sh --dry-run               # 只看 AI 结果和消息内容，不发送、不写数据库
+  ./process.sh --limit 5               # 本次最多发 5 条（测试时用）
+  ./process.sh --resend                # 已发过的也重新发（测试时用）
+"""
+
+import argparse
+import csv
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import sqlite3
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review_bot as rb  # noqa: E402  复用配置、钉钉、日期解析、日志
+
+ENV = rb.ENV
+log = rb.log
+TZ = rb.TZ
+BASE = rb.BASE
+DATA_DIR = rb.DATA_DIR
+DB_PATH = DATA_DIR / 'koubei.db'
+LEDGER_CSV = DATA_DIR / '执行台账.csv'
+
+MODE = (ENV.get('DISPATCH_MODE') or 'test').strip().lower()
+ROSTER_PATH = Path(ENV.get('STORE_ROSTER') or BASE / 'config' / '门店人员名单.xlsx')
+AI_KEY = ENV.get('DASHSCOPE_API_KEY', '')
+AI_MODEL = ENV.get('AI_MODEL') or 'qwen-plus'
+AI_BASE = (os.environ.get('DASHSCOPE_BASE_URL') or ENV.get('DASHSCOPE_BASE_URL')
+           or 'https://dashscope.aliyuncs.com/compatible-mode/v1').rstrip('/')
+GROUP_WEBHOOK = ENV.get('DINGTALK_GROUP_WEBHOOK', '')
+GROUP_SECRET = ENV.get('DINGTALK_GROUP_SECRET', '')
+CHANNEL = (ENV.get('DISPATCH_CHANNEL') or ('group' if GROUP_WEBHOOK else 'private')).strip().lower()
+STAR_MUST = float(ENV.get('STAR_MUST_HANDLE') or 3.5)   # 这个星级及以下必须处理
+STAR_CHECK = float(ENV.get('STAR_AI_CHECK') or 4.5)     # 这个星级及以下由 AI 判断是否有问题
+
+# 问题类型 → 处理时限（小时；'today' = 当天 23:59）和凭证要求
+CATEGORIES = {
+    '食品安全': (4, '照片 + 情况说明'),
+    '疑似恶意或违规': ('today', '平台申诉截图'),
+    '卫生与环境': (24, '整改后照片'),
+    '出品': (24, '说明：涉及菜品、原因、厨房调整内容'),
+    '服务': (24, '说明：涉及员工、培训或谈话记录'),
+    '情绪发泄或无具体内容': (24, '回复顾客截图 + 当天时段自查说明'),
+    '价格与团购': (24, '说明 + 截图'),
+    '设施': (48, '照片或维修单'),
+    '上菜与排队': (48, '说明：高峰时段调整措施'),
+}
+NO_ACTION = '无需处理'
+
+SYSTEM_PROMPT = """你是连锁餐饮品牌“大树餐厅”的门店运营督导，负责把顾客在大众点评和美团上的中差评，转成店长当天就能执行的整改动作。
+
+规则：
+1. 3.5 星及以下的评价必须处理，绝不能判为“无需处理”。即使只是情绪发泄、没有具体内容，也会拉低门店星级，要归为“情绪发泄或无具体内容”。
+2. 4 星及以上的评价：如果指出了具体问题（如“炒饭偏咸”“等了很久”），按问题类型处理，严重程度为“低”；如果没有任何负面点，类型填“无需处理”。
+3. 类型只能从下面选一个作为主类型，所有涉及的类型都放进“所有类型”：
+   食品安全、疑似恶意或违规、卫生与环境、出品、服务、情绪发泄或无具体内容、价格与团购、设施、上菜与排队、无需处理
+4. 疑似恶意或违规：人身攻击或辱骂员工、自称没来过、内容与本店不符（提到本店没有的菜或服务）、疑似同行或刷评、广告引流。此时“需要申诉”为 true，并写明申诉理由（对应平台规则：不实内容、恶意攻击、与消费无关等）。疑似恶意的评价同样要给出回复话术，语气平和、只陈述事实、不争辩。
+5. 食品安全（异物、吃坏肚子、食材变质）、员工冲突、人身安全：严重程度“高”，“需上报”为 true。
+6. 整改方法 2–3 条（4 星及以上最多 2 条），每条不超过 40 个字，写清楚谁做、什么时候、查什么或改什么、怎么证明。角色用：店长、厨师长、前厅主管、服务员。禁止“加强管理”“提高意识”这类空话。
+7. 不编造门店没有给出的东西：不写具体的克重、温度、时长、尺寸、分数、时间段等数字标准（需要时写“按门店出品标准核对”“按门店现行流程”）；不编造制度、表格、SOP 的名称；不写采购、维修已经安排好；不假设平台有某个功能。
+8. 不替门店对顾客做承诺：整改方法和回复话术里都不出现赠送、折扣、优惠、免单、补偿。
+9. 回复话术 60–100 字：真诚、不辩解、点到顾客提到的具体问题、说明已经在改、欢迎再来；不出现顾客隐私。
+10. 只输出一个 JSON 对象，不要输出其他文字。
+
+JSON 格式：
+{"类型": "...", "所有类型": ["..."], "严重程度": "高/中/低", "问题摘要": "一句话，30 字以内",
+ "整改方法": ["...", "..."], "回复话术": "...", "需要申诉": false, "申诉理由": "", "需上报": false}"""
+
+
+# ---------------- 数据库 ----------------
+def db_connect():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    con.executescript("""
+    CREATE TABLE IF NOT EXISTS reviews(
+      review_id TEXT PRIMARY KEY, platform TEXT, store TEXT, store_id TEXT, city TEXT,
+      review_time TEXT, review_date TEXT, star REAL, taste TEXT, env TEXT, service TEXT, value TEXT,
+      source TEXT, deal TEXT, replied INTEGER, merchant_reply TEXT, content TEXT,
+      first_seen TEXT);
+    CREATE TABLE IF NOT EXISTS cases(
+      case_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      review_id TEXT UNIQUE, store TEXT, platform TEXT, star REAL, review_time TEXT, content TEXT,
+      category TEXT, categories TEXT, severity TEXT, summary TEXT, actions TEXT, evidence TEXT,
+      reply_text TEXT, appeal INTEGER, appeal_reason TEXT, escalate INTEGER,
+      deadline TEXT, status TEXT, assignee TEXT, mode TEXT, sent_at TEXT, sent_to TEXT,
+      returned_count INTEGER DEFAULT 0, overdue_count INTEGER DEFAULT 0, appeal_status TEXT,
+      ai_model TEXT, ai_raw TEXT, created_at TEXT);
+    """)
+    return con
+
+
+def store_reviews(con, rows, day):
+    now = dt.datetime.now(TZ).isoformat(timespec='seconds')
+    for r in rows:
+        con.execute("""INSERT OR IGNORE INTO reviews VALUES
+          (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (str(r['评价ID']), r.get('平台'), r.get('门店'), str(r.get('门店ID', '')), r.get('城市'),
+                     r.get('评价时间'), day, float(r.get('星级') or 0), r.get('口味'), r.get('环境'),
+                     r.get('服务'), r.get('性价比', ''), r.get('来源'), r.get('团购'),
+                     1 if r.get('已回复') else 0, r.get('商家回复', ''), r.get('评价内容', ''), now))
+    con.commit()
+
+
+# ---------------- 门店人员名单 ----------------
+def norm(name):
+    s = str(name or '').strip().replace(' ', '')
+    return s.replace('(', '（').replace(')', '）')
+
+
+def load_roster():
+    """读取门店人员名单 xlsx，返回 {规范化门店名: {...}}；文件不存在返回 {}。"""
+    if not ROSTER_PATH.exists():
+        return {}
+    from openpyxl import load_workbook
+    ws = load_workbook(ROSTER_PATH, read_only=True, data_only=True).worksheets[0]
+    rows = list(ws.iter_rows(values_only=True))
+    head = [str(h or '').strip() for h in rows[0]]
+
+    def col(*names):
+        for n in names:
+            for i, h in enumerate(head):
+                if h.startswith(n):
+                    return i
+        return None
+    ix = {k: col(*v) for k, v in {
+        'store': ('门店名称',), 'manager': ('店长姓名',), 'manager_mobile': ('店长钉钉手机号',),
+        'backup': ('代岗人姓名',), 'backup_mobile': ('代岗人钉钉手机号',),
+        'area_mgr': ('区域经理姓名',), 'area_mgr_mobile': ('区域经理钉钉手机号',),
+        'area_head': ('区域总姓名',), 'area_head_mobile': ('区域总钉钉手机号',),
+        'group': ('门店钉钉群名称',), 'pilot': ('是否试点',)}.items()}
+    out = {}
+    for row in rows[1:]:
+        if not row or str(row[0] or '').strip() == '示例':
+            continue
+        get = lambda k: ('' if ix[k] is None or ix[k] >= len(row) or row[ix[k]] is None
+                         else str(row[ix[k]]).strip())
+        if not get('store'):
+            continue
+        info = {k: get(k) for k in ix}
+        out[norm(info['store'])] = info
+    return out
+
+
+# ---------------- AI ----------------
+def ai_classify(review):
+    if not AI_KEY:
+        raise RuntimeError('.env 里没有配置 DASHSCOPE_API_KEY（阿里云百炼 API Key）')
+    user = {k: review.get(k) for k in ('平台', '门店', '星级', '口味', '环境', '服务', '性价比',
+                                       '来源', '团购', '已回复', '评价内容')}
+    body = {'model': AI_MODEL, 'temperature': 0.2, 'response_format': {'type': 'json_object'},
+            'messages': [{'role': 'system', 'content': SYSTEM_PROMPT},
+                         {'role': 'user', 'content': json.dumps(user, ensure_ascii=False)}]}
+    last = None
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(f'{AI_BASE}/chat/completions', data=json.dumps(body).encode(),
+                                         headers={'Content-Type': 'application/json',
+                                                  'Authorization': f'Bearer {AI_KEY}'})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                res = json.loads(r.read().decode())
+            text = res['choices'][0]['message']['content']
+            m = re.search(r'\{.*\}', text, re.S)
+            data = json.loads(m.group(0) if m else text)
+            return validate(data, review), text
+        except urllib.error.HTTPError as e:
+            last = f'HTTP {e.code} {e.read().decode(errors="ignore")[:200]}'
+            if e.code in (400, 401, 403):
+                break
+        except Exception as e:  # 网络抖动、JSON 不合法
+            last = str(e)
+        time.sleep(3 * (attempt + 1))
+    raise RuntimeError(f'AI 分析失败：{last}')
+
+
+def validate(d, review):
+    star = float(review.get('星级') or 0)
+    cat = str(d.get('类型') or '').strip()
+    cats = [c for c in (d.get('所有类型') or []) if c in CATEGORIES]
+    if cat not in CATEGORIES and cat != NO_ACTION:
+        cat = cats[0] if cats else '情绪发泄或无具体内容'
+    if cat == NO_ACTION and star <= STAR_MUST:  # 规则兜底：3.5 星及以下必须处理
+        cat = '情绪发泄或无具体内容'
+    if cat != NO_ACTION and cat not in cats:
+        cats.insert(0, cat)
+    actions = [str(a).strip() for a in (d.get('整改方法') or []) if str(a).strip()][:2 if star >= 4 else 3]
+    sev = d.get('严重程度') if d.get('严重程度') in ('高', '中', '低') else '中'
+    if cat == '食品安全':
+        sev = '高'
+    return {
+        'category': cat, 'categories': cats, 'severity': sev,
+        'summary': str(d.get('问题摘要') or '')[:60],
+        'actions': actions, 'reply': str(d.get('回复话术') or ''),
+        'appeal': bool(d.get('需要申诉')) or cat == '疑似恶意或违规',
+        'appeal_reason': str(d.get('申诉理由') or ''),
+        'escalate': bool(d.get('需上报')) or cat == '食品安全',
+    }
+
+
+def deadline_for(cats, start):
+    best = None
+    for c in cats:
+        lim = CATEGORIES.get(c, (24, ''))[0]
+        t = (start.replace(hour=23, minute=59, second=0, microsecond=0) if lim == 'today'
+             else start + dt.timedelta(hours=lim))
+        best = t if best is None or t < best else best
+    return best or start + dt.timedelta(hours=24)
+
+
+def evidence_for(cats):
+    seen, out = set(), []
+    for c in cats:
+        e = CATEGORIES.get(c, (0, ''))[1]
+        if e and e not in seen:
+            seen.add(e)
+            out.append(e)
+    return '；'.join(out)
+
+
+# ---------------- 消息 ----------------
+def fmt_dt(t):
+    return f'{t.month}/{t.day} {t:%H:%M}'
+
+
+def who_for(store, roster):
+    info = roster.get(norm(store))
+    if not info:
+        return None, None
+    return info, f"{store}店长 {info.get('manager') or ''}".strip()
+
+
+def city_of(review):
+    c = str(review.get('城市') or review.get('city') or '').strip()
+    return c[:-1] if c.endswith('市') else c
+
+
+def store_label(review):
+    c = city_of(review)
+    return f"{c}·{review['门店']}" if c else review['门店']
+
+
+def build_message(case, review, roster):
+    info, who = who_for(review['门店'], roster)
+    name = store_label(review)
+    sev_tag = {'高': '🔴 高', '中': '🟠 中', '低': '🟢 低'}[case['severity']]
+    lines = [f"### 【差评待处理】{name} · {case['category']}"]
+    if MODE != 'live':
+        lines.append(f"> 测试模式：正式上线后会 @ {who}" if who
+                     else "> 测试模式：这家门店还不在人员名单里，补充后正式上线才能 @ 店长")
+    elif not (info or {}).get('manager_mobile'):
+        lines.append("> ⚠ 这家门店不在人员名单里（或没有店长手机号），没能通知到店长，请补充名单"
+                     + ("，先 @ 管理员" if CHANNEL == 'group' else "，先发给你"))
+    content = (review.get('评价内容') or '（顾客只打了星级，没有写内容）').replace('\n', ' ')
+    if len(content) > 150:
+        content = content[:150] + '……'
+    meta = f"{review['平台']} · {review['星级']} 星 · {review.get('评价时间', '')} · 严重程度 {sev_tag}"
+    if review.get('已回复'):
+        meta += ' · 已回复顾客'
+    lines += [meta, f"> {content}", f"**问题**：{case['summary']}", '**整改方法**']
+    lines += [f"{i}. {a}" for i, a in enumerate(case['actions'], 1)]
+    lines.append(f"**截止**：{fmt_dt(case['deadline_dt'])}　**需回传**：{case['evidence']}")
+    if case['appeal']:
+        lines.append(f"**⚠ 疑似恶意，请今天内向平台申诉**：{case['appeal_reason'] or '内容疑似不实或恶意攻击'}")
+    if not review.get('已回复') and case['reply']:
+        lines.append(f"**建议回复顾客**：{case['reply']}")
+    if case['escalate']:
+        lines.append('**已同时上报区域经理、区域总**')
+    lines.append(f"编号 #{case['case_id']}")
+    return f"{name}·{case['category']}", '\n\n'.join(lines), info
+
+
+def group_send(title, text, at_mobiles=None):
+    """自定义群机器人发群消息（加签），按手机号 @ 人。每分钟最多 20 条。"""
+    import base64, hashlib, hmac, urllib.parse
+    if not GROUP_WEBHOOK:
+        raise RuntimeError('.env 里没有配置 DINGTALK_GROUP_WEBHOOK（群机器人地址）')
+    url = GROUP_WEBHOOK
+    if GROUP_SECRET:
+        ts = str(round(time.time() * 1000))
+        sign = base64.b64encode(hmac.new(GROUP_SECRET.encode(), f'{ts}\n{GROUP_SECRET}'.encode(),
+                                         hashlib.sha256).digest()).decode()
+        url += ('&' if '?' in url else '?') + f'timestamp={ts}&sign={urllib.parse.quote_plus(sign)}'
+    at_mobiles = [m for m in (at_mobiles or []) if m]
+    if at_mobiles:
+        text += '\n\n' + ' '.join(f'@{m}' for m in at_mobiles)
+    body = {'msgtype': 'markdown', 'markdown': {'title': title, 'text': text},
+            'at': {'atMobiles': at_mobiles, 'isAtAll': False}}
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        res = json.loads(r.read().decode() or '{}')
+    if res.get('errcode', 0) != 0:
+        raise RuntimeError(f'群消息发送失败：{res}')
+
+
+def send_case(title, text, info):
+    if CHANNEL == 'group':
+        at = []
+        if MODE == 'live':
+            mobile = (info or {}).get('manager_mobile')
+            at = [mobile] if mobile else list(rb.DT.mobiles)  # 名单里没有这家店：@ 管理员
+        group_send(title, text, at)
+        return 'group' + (f":{','.join(at)}" if at else '')
+    if MODE == 'live':
+        mobile = (info or {}).get('manager_mobile')
+        if mobile:
+            rb.DT.send('sampleMarkdown', {'title': title, 'text': text}, mobiles=[mobile])
+            return mobile
+        # 名单里没有这家店：转给管理员，避免差评没人处理
+    rb.DT.markdown(title, text)
+    return ','.join(rb.DT.mobiles)
+
+
+# ---------------- 台账 ----------------
+LEDGER_COLS = [('case_id', '编号'), ('city', '城市'), ('store', '门店'), ('platform', '平台'), ('star', '星级'),
+               ('review_time', '评价时间'), ('category', '问题类型'), ('severity', '严重程度'),
+               ('summary', '问题摘要'), ('actions', '整改方法'), ('evidence', '需回传'),
+               ('deadline', '截止时间'), ('status', '状态'), ('assignee', '负责人'),
+               ('appeal', '需申诉'), ('appeal_status', '申诉状态'), ('escalate', '已上报'),
+               ('returned_count', '退回次数'), ('overdue_count', '逾期次数'),
+               ('mode', '发送模式'), ('sent_at', '发送时间'), ('content', '评价原文')]
+
+
+def export_ledger(con):
+    rows = con.execute("""SELECT c.*, r.city AS city FROM cases c LEFT JOIN reviews r ON r.review_id = c.review_id
+                          WHERE c.status != ? ORDER BY c.case_id""", (NO_ACTION,)).fetchall()
+    tmp = LEDGER_CSV.with_suffix('.csv.part')
+    with open(tmp, 'w', encoding='utf-8-sig', newline='') as f:
+        w = csv.writer(f)
+        w.writerow([c[1] for c in LEDGER_COLS])
+        for r in rows:
+            vals = []
+            for k, _ in LEDGER_COLS:
+                v = r[k]
+                if k == 'actions':
+                    v = '\n'.join(f'{i}. {a}' for i, a in enumerate(json.loads(v or '[]'), 1))
+                elif k in ('appeal', 'escalate'):
+                    v = '是' if v else '否'
+                elif k == 'mode':
+                    v = '测试' if v == 'test' else '正式'
+                elif k == 'city':
+                    v = (v or '')[:-1] if (v or '').endswith('市') else (v or '')
+                vals.append('' if v is None else v)
+            w.writerow(vals)
+    tmp.replace(LEDGER_CSV)
+    return len(rows)
+
+
+# ---------------- 汇总 ----------------
+def day_summary(con, days, label):
+    ds = [d.isoformat() for d in days]
+    q = ','.join('?' * len(ds))
+    revs = con.execute(f"SELECT review_id, store, star FROM reviews WHERE review_date IN ({q})", ds).fetchall()
+    cases = con.execute(f"""SELECT c.* FROM cases c JOIN reviews r ON r.review_id = c.review_id
+                            WHERE r.review_date IN ({q})""", ds).fetchall()
+    total = len(revs)
+    stores = len({norm(r['store']) for r in revs})
+    low = sum(1 for r in revs if r['star'] <= STAR_MUST)
+    mid = sum(1 for r in revs if STAR_MUST < r['star'] <= STAR_CHECK)
+    high = total - low - mid
+    handled = [c for c in cases if c['status'] != NO_ACTION]
+    h = len(handled)
+    h_low = sum(1 for c in handled if c['star'] <= STAR_MUST)
+    h_mid = h - h_low
+    no_action = sum(1 for c in cases if c['status'] == NO_ACTION)
+    sent = sum(1 for c in handled if c['sent_at'])
+    unanalyzed = (low + mid) - len(cases)
+    cats = {}
+    for c in handled:
+        cats[c['category']] = cats.get(c['category'], 0) + 1
+    cat_txt = '，'.join(f'{k}{v}' for k, v in sorted(cats.items(), key=lambda x: -x[1]))
+    if '食品安全' not in cats:
+        cat_txt = (cat_txt + '，' if cat_txt else '') + '食品安全0'
+    appeal = sum(1 for c in handled if c['appeal'])
+    escalate = sum(1 for c in handled if c['escalate'])
+    lo, hi = f'{STAR_MUST:g}', f'{STAR_MUST + 0.5:g}'
+    mid_name = f'{hi}星-{STAR_CHECK:g}星' if STAR_CHECK > STAR_MUST + 0.5 else f'{STAR_CHECK:g}星'
+    lines = [
+        f'### 中差评处理汇总 {label}',
+        f'门店数：{stores}家，总评价：{total}条，中差评：{h}条，已发送：{sent}条',
+        f'问题类型：{cat_txt}',
+        f'疑似恶意需申诉{appeal}条，需上报{escalate}条',
+        f'{mid_name}评价：{mid}条（有具体问题{h_mid}条，无需处理{no_action}条）',
+        f'> 核对：总评价{total} = {lo}星及以下{low} + {mid_name}{mid} + 5星{high}；'
+        f'中差评{h} = {lo}星及以下{h_low} + {mid_name}有问题{h_mid}',
+    ]
+    if unanalyzed > 0:
+        lines.append(f'⚠ 还有 {unanalyzed} 条 AI 分析失败，没有处理。重跑 ./process.sh --date {ds[0]} 可补上')
+    if sent < h:
+        lines.append(f'⚠ 中差评里有 {h - sent} 条还没发送。重跑同一命令可补发，已发的不会重复')
+    return '\n\n'.join(lines)
+
+
+# ---------------- 主流程 ----------------
+def load_day(day):
+    p = DATA_DIR / f'点评美团评价_{day}.json'
+    if not p.exists():
+        return None
+    return json.loads(p.read_text(encoding='utf-8'))['评价']
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--date', '-d', default='')
+    ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--limit', type=int, default=int(ENV.get('MAX_SEND_PER_RUN') or 40))
+    ap.add_argument('--resend', action='store_true')
+    ap.add_argument('--no-notify', action='store_true')
+    opt, _ = ap.parse_known_args()  # 忽略只给下载用的参数（如 --platform）
+
+    days, label = rb.resolve_range(opt.date)
+    roster = load_roster()
+    log(f'处理范围：{label}　模式：{"正式" if MODE == "live" else "测试"}　'
+        f'发送到：{"钉钉群" if CHANNEL == "group" else "私聊"}　'
+        f'人员名单：{"已加载 " + str(len(roster)) + " 家门店" if roster else "未配置"}')
+    if MODE == 'live' and not roster:
+        raise RuntimeError(f'正式模式需要门店人员名单，没有找到 {ROSTER_PATH}')
+
+    con = db_connect()
+    stats = {'total': 0, 'candidates': 0, 'handled': 0, 'no_action': 0, 'sent': 0, 'skipped_dup': 0,
+             'failed': 0, 'cats': {}, 'appeal': 0, 'escalate': 0, 'missing_days': []}
+    sent_left = opt.limit
+    now = dt.datetime.now(TZ)
+
+    for day in [d.isoformat() for d in days]:
+        rows = load_day(day)
+        if rows is None:
+            stats['missing_days'].append(day)
+            log(f'{day}：没有找到评价文件，先运行 ./run.sh --date {day} 下载')
+            continue
+        stats['total'] += len(rows)
+        if not opt.dry_run:
+            store_reviews(con, rows, day)
+        cands = [r for r in rows if float(r.get('星级') or 0) <= STAR_CHECK]
+        stats['candidates'] += len(cands)
+        log(f'{day}：{len(rows)} 条评价，{len(cands)} 条进入 AI 判断（{STAR_CHECK} 星及以下）')
+
+        for r in sorted(cands, key=lambda x: float(x.get('星级') or 0)):
+            rid = str(r['评价ID'])
+            old = con.execute('SELECT case_id, status, sent_at FROM cases WHERE review_id=?', (rid,)).fetchone()
+            if old and not opt.resend and (old['sent_at'] or old['status'] == NO_ACTION):
+                stats['skipped_dup'] += 1
+                continue
+            try:
+                res, raw = ai_classify(r)
+            except Exception as e:
+                stats['failed'] += 1
+                log(f'  ✗ {r["门店"]} {r["星级"]}星：{e}')
+                if 'API Key' in str(e) or 'HTTP 401' in str(e) or 'HTTP 403' in str(e):
+                    raise
+                continue
+            if res['category'] == NO_ACTION:
+                stats['no_action'] += 1
+                if not opt.dry_run and not old:
+                    con.execute("""INSERT INTO cases(review_id, store, platform, star, review_time, content,
+                        category, status, ai_model, ai_raw, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                                (rid, r['门店'], r['平台'], r['星级'], r.get('评价时间'), r.get('评价内容'),
+                                 NO_ACTION, NO_ACTION, AI_MODEL, raw, now.isoformat(timespec='seconds')))
+                    con.commit()
+                continue
+
+            stats['handled'] += 1
+            stats['cats'][res['category']] = stats['cats'].get(res['category'], 0) + 1
+            stats['appeal'] += res['appeal']
+            stats['escalate'] += res['escalate']
+            ddl = deadline_for(res['categories'], now)
+            info, who = who_for(r['门店'], roster)
+            case = {**res, 'deadline_dt': ddl, 'evidence': evidence_for(res['categories'])}
+
+            if opt.dry_run:
+                case['case_id'] = '预览'
+                title, text, _ = build_message(case, r, roster)
+                print('\n' + '─' * 60 + '\n' + text)
+                continue
+
+            fields = (r['门店'], r['平台'], r['星级'], r.get('评价时间'), r.get('评价内容'), res['category'],
+                      json.dumps(res['categories'], ensure_ascii=False), res['severity'], res['summary'],
+                      json.dumps(res['actions'], ensure_ascii=False), case['evidence'], res['reply'],
+                      int(res['appeal']), res['appeal_reason'], int(res['escalate']),
+                      ddl.isoformat(timespec='minutes'), '待处理', (info or {}).get('manager', ''), MODE,
+                      '待申诉' if res['appeal'] else '', AI_MODEL, raw)
+            if old:
+                con.execute("""UPDATE cases SET store=?, platform=?, star=?, review_time=?, content=?, category=?,
+                    categories=?, severity=?, summary=?, actions=?, evidence=?, reply_text=?, appeal=?,
+                    appeal_reason=?, escalate=?, deadline=?, status=?, assignee=?, mode=?, appeal_status=?,
+                    ai_model=?, ai_raw=? WHERE review_id=?""", fields + (rid,))
+                case_id = old['case_id']
+            else:
+                cur = con.execute("""INSERT INTO cases(store, platform, star, review_time, content, category,
+                    categories, severity, summary, actions, evidence, reply_text, appeal, appeal_reason,
+                    escalate, deadline, status, assignee, mode, appeal_status, ai_model, ai_raw, review_id,
+                    created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                  fields + (rid, now.isoformat(timespec='seconds')))
+                case_id = cur.lastrowid
+            con.commit()
+            case['case_id'] = case_id
+
+            if sent_left <= 0:
+                log(f'  · #{case_id} 已记入台账，本次发送数量已达上限 {opt.limit}，未发送')
+                continue
+            title, text, info = build_message(case, r, roster)
+            try:
+                to = send_case(title, text, info)
+                con.execute('UPDATE cases SET sent_at=?, sent_to=? WHERE case_id=?',
+                            (dt.datetime.now(TZ).isoformat(timespec='seconds'), to, case_id))
+                con.commit()
+                stats['sent'] += 1
+                sent_left -= 1
+                log(f'  ✓ #{case_id} {store_label(r)} {r["星级"]}星 → {res["category"]}（{res["severity"]}）已发送')
+                time.sleep(3.5 if CHANNEL == 'group' else 1.2)
+            except Exception as e:
+                stats['failed'] += 1
+                log(f'  ✗ #{case_id} 发送失败：{e}')
+
+    if opt.dry_run:
+        log(f'预览结束：{stats["handled"]} 条需处理，{stats["no_action"]} 条 4–4.5 星无需处理。未发送，未写数据库。')
+        return
+    n_ledger = export_ledger(con)
+    log(f'✓ 完成：需处理 {stats["handled"]} 条，已发送 {stats["sent"]} 条，'
+        f'4–4.5 星无需处理 {stats["no_action"]} 条，跳过已处理 {stats["skipped_dup"]} 条，失败 {stats["failed"]} 条')
+    log(f'  执行台账：{LEDGER_CSV}（共 {n_ledger} 条）')
+
+    if not opt.no_notify and (stats['total'] or stats['missing_days']):
+        txt = day_summary(con, days, label)
+        if stats['missing_days']:
+            txt += f"\n\n⚠ 缺少评价文件：{'、'.join(stats['missing_days'])}"
+        if MODE != 'live':
+            txt += ('\n\n> 测试模式：没有 @ 店长' if CHANNEL == 'group'
+                    else '\n\n> 测试模式：以上消息只发给了你，没有发给店长')
+        if CHANNEL == 'group':
+            try:
+                group_send('中差评处理汇总', txt)
+            except Exception as e:
+                log('汇总发群失败：', e)
+                rb.ding('中差评处理汇总', txt)
+        else:
+            rb.ding('中差评处理汇总', txt)
+
+
+def run():
+    (BASE / 'logs').mkdir(exist_ok=True)
+    lock = open(BASE / '.process.lock', 'w')
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log('已有一个处理任务在运行，本次跳过')
+        sys.exit(0)
+    try:
+        main()
+    except Exception as e:
+        log('✗', e)
+        if '--dry-run' not in sys.argv and '--no-notify' not in sys.argv:
+            rb.ding('中差评处理失败', f'### ❌ 中差评处理失败\n\n{e}\n\n可在服务器执行 `./process.sh` 重试')
+        sys.exit(1)
+
+
+if __name__ == '__main__':
+    run()

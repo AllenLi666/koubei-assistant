@@ -1,0 +1,30 @@
+# 密钥与配置
+.env
+server/.env
+*.env.local
+
+# 运行数据（含顾客评价、员工手机号、登录状态）
+data/
+server/data/
+config/
+server/config/
+chrome-profile/
+server/chrome-profile/
+logs/
+server/logs/
+*.db
+*.lock
+.run.lock
+.process.lock
+
+# Python / 环境
+.venv/
+__pycache__/
+*.pyc
+
+# 打包产物
+*.tar.gz
+*.zip
+
+# 系统
+.DS_Store
