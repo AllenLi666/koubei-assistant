@@ -1,0 +1,619 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>餐饮口碑智能体 规划与技术架构</title>
+<style>
+@page { size: A4; margin: 20mm 18mm 20mm 18mm; }
+:root{ --ink:#1D2620; --muted:#5B675F; --line:#D6DDD5; --accent:#2F7A4D; --soft:#E6F1E9; --warn:#B8432C; --amber:#B7791F; --blue:#2360C4; }
+*{ box-sizing:border-box; }
+body{ margin:0; font-family:"Noto Sans CJK SC","Noto Sans SC",sans-serif; color:var(--ink); font-size:10pt; line-height:1.62; }
+h1{ font-size:20pt; margin:0 0 6pt; line-height:1.3; }
+h2{ font-size:15pt; color:var(--accent); margin:0 0 10pt; padding-bottom:4pt; border-bottom:1.5pt solid var(--accent); break-after:avoid; }
+h3{ font-size:12pt; margin:14pt 0 6pt; break-after:avoid; }
+p{ margin:0 0 8pt; text-align:justify; }
+ul,ol{ margin:0 0 8pt; padding-left:18pt; } li{ margin:2pt 0; }
+table{ width:100%; border-collapse:collapse; margin:4pt 0 10pt; font-size:9pt; line-height:1.5; break-inside:auto; }
+th,td{ border:0.6pt solid var(--line); padding:4pt 6pt; text-align:left; vertical-align:top; }
+th{ background:var(--soft); font-weight:700; }
+tr{ break-inside:avoid; } table{ break-inside:avoid; }
+.section{ break-before:page; }
+.lead{ font-size:11pt; background:var(--soft); border-left:3pt solid var(--accent); padding:8pt 12pt; margin:0 0 12pt; }
+.note{ font-size:9pt; color:var(--muted); }
+.tag{ display:inline-block; font-size:8.5pt; padding:0 5pt; border-radius:3pt; border:0.6pt solid var(--line); color:var(--muted); }
+.ok{ color:var(--accent); font-weight:700; } .todo{ color:var(--amber); font-weight:700; } .risk{ color:var(--warn); font-weight:700; }
+figure{ margin:6pt 0 14pt; break-inside:avoid; } figcaption{ font-size:9pt; color:var(--muted); text-align:center; margin-top:4pt; }
+svg text{ font-family:"Noto Sans CJK SC",sans-serif; }
+.cover{ height:250mm; display:flex; flex-direction:column; justify-content:space-between; }
+.cover .top{ margin-top:40mm; }
+.cover .kicker{ color:var(--accent); font-weight:700; letter-spacing:2pt; font-size:10pt; }
+.cover h1{ font-size:28pt; margin:10pt 0 8pt; }
+.cover .sub{ font-size:13pt; color:var(--muted); }
+.cover .meta{ font-size:10pt; color:var(--muted); border-top:0.6pt solid var(--line); padding-top:10pt; }
+.toc{ font-size:11pt; line-height:2.1; } .toc span{ color:var(--muted); }
+.two{ display:grid; grid-template-columns:1fr 1fr; gap:12pt; }
+.box{ border:0.6pt solid var(--line); border-radius:4pt; padding:8pt 10pt; }
+.box b{ display:block; margin-bottom:3pt; }
+code{ font-family:"Noto Sans Mono CJK SC",monospace; font-size:9pt; background:#F2F4F1; padding:0 3pt; border-radius:2pt; }
+</style></head><body>
+
+<!-- 封面 -->
+<div class="cover">
+  <div class="top">
+    <div class="kicker">内部讨论稿 · v0.1</div>
+    <h1>餐饮口碑智能体<br>整体规划与技术架构</h1>
+    <div class="sub">从“大树口碑助手”到行业通用的差评闭环机器人</div>
+  </div>
+  <div class="meta">
+    编写日期：2026 年 11 月 12 日<br>
+    适用范围：大树餐厅试点总结、行业通用版产品与技术方案<br>
+    说明：文中排期、价格、指标目标均为建议或假设，未经确认前不构成承诺；涉及第三方平台能力的内容需向平台方核实。
+  </div>
+</div>
+
+<!-- 目录 -->
+<div class="section">
+<h2>目录</h2>
+<div class="toc">
+1. 摘要<br>
+2. 背景：差评为什么需要“闭环”<br>
+3. 产品定位：行业通用的口碑机器人<br>
+4. 业务闭环设计<br>
+5. 现状：大树版已实现的内容<br>
+6. 行业通用版总体架构<br>
+7. 核心模块设计<br>
+&nbsp;&nbsp;7.1 数据接入层　7.2 统一数据模型　7.3 AI 引擎与防编造机制　7.4 工作流与规则引擎<br>
+&nbsp;&nbsp;7.5 消息触达层　7.6 执行追踪与自动核验　7.7 报表　7.8 管理后台<br>
+8. 企业知识库：让整改方法“落到实处”<br>
+9. 部署、安全与合规<br>
+10. 商业模式与交付方式<br>
+11. 路线图<br>
+12. 风险与应对<br>
+13. 需要决策的事项<br>
+附录 A：大树版配置项　附录 B：术语
+</div>
+</div>
+
+<!-- 1 摘要 -->
+<div class="section">
+<h2>1. 摘要</h2>
+<p class="lead">目标：把连锁餐饮门店每天收到的中差评，自动变成“谁、在什么时候、做什么、怎么证明”的整改任务，并追踪到改好为止。先在大树餐厅跑通，再做成可以卖给其他连锁品牌的通用产品。</p>
+
+<h3>已经做到的（大树版，2026 年 11 月上线测试）</h3>
+<ul>
+<li>每天 09:30 自动下载前一天全部门店的大众点评和美团评价（约 35 家门店，日均约 90–170 条）。</li>
+<li>3.5 星及以下全部处理，4–4.5 星由 AI 判断有无具体问题；通义千问给出问题类型、严重程度、整改方法、截止时间、回复话术、是否需要申诉。</li>
+<li>发到钉钉群，正式模式下按手机号 @ 对应店长；生成执行台账和可对账的每日汇总。</li>
+<li>经营宝登录过期时，机器人把扫码二维码私聊发给指定人员，扫码后自动继续。</li>
+</ul>
+
+<h3>做成行业通用产品需要补的</h3>
+<table>
+<tr><th style="width:28%">能力</th><th>说明</th></tr>
+<tr><td>多租户</td><td>一个系统服务多个品牌，数据、配置、知识库互相隔离。</td></tr>
+<tr><td>多平台数据接入</td><td>大众点评、美团之外，接入饿了么/淘宝闪购、抖音生活服务等；优先走平台官方授权接口。</td></tr>
+<tr><td>多办公软件</td><td>钉钉之外支持企业微信、飞书。</td></tr>
+<tr><td>可配置的规则</td><td>星级阈值、处理时限、升级链、抽查比例按品牌配置，不改代码。</td></tr>
+<tr><td>执行追踪</td><td>店长回传凭证、区域经理验收、逾期逐级升级、自动核验回复与申诉。</td></tr>
+<tr><td>企业知识库</td><td>整改方法基于品牌自己的出品标准和 SOP，而不是通用建议；执行结果反哺知识库。</td></tr>
+<tr><td>管理后台</td><td>品牌自助配置门店、人员、规则、知识库，查看台账和报表。</td></tr>
+</table>
+
+<h3>关键判断</h3>
+<ol>
+<li><b>数据接入是最大的不确定性。</b>大树版靠浏览器自动化读取商家后台，适合单一客户试点；规模化必须优先争取美团等平台的官方服务商接口（第 7.1 节）。</li>
+<li><b>价值在“闭环”，不在“分析”。</b>商家后台已能看评价、能回复；缺的是派发到人、追踪到底、防止复发。产品设计围绕执行率和复发率，而不是图表数量。</li>
+<li><b>知识库是壁垒。</b>行业通用的对策库 + 品牌自己的标准 + 自动积累的成功案例，越用越准，客户迁移成本也越高。</li>
+</ol>
+</div>
+
+<!-- 2 背景 -->
+<div class="section">
+<h2>2. 背景：差评为什么需要“闭环”</h2>
+<p>对连锁餐饮来说，大众点评和美团的评价直接影响门店星级、搜索排名和新客转化。一条差评本身不可怕，可怕的是同样的问题在同一家店、或在多家店反复出现。</p>
+
+<h3>大树餐厅试点时观察到的现状</h3>
+<table>
+<tr><th style="width:26%">环节</th><th>现状</th><th style="width:30%">后果</th></tr>
+<tr><td>看评价</td><td>靠总部或门店人工翻经营宝，35 家店每天约 90–170 条评价</td><td>漏看、看得晚</td></tr>
+<tr><td>判断</td><td>没有统一标准：哪些要处理、多急、找谁</td><td>处理质量取决于个人</td></tr>
+<tr><td>派发</td><td>口头或零散的群消息</td><td>无法追溯谁收到了</td></tr>
+<tr><td>执行</td><td>改没改、怎么改的，没有凭证</td><td>流于形式</td></tr>
+<tr><td>回复与申诉</td><td>部分门店中差评回复率很低（试点时看到有门店为 0%）</td><td>顾客感受差，恶意评价长期挂着</td></tr>
+<tr><td>复盘</td><td>评价分析表、星级表靠人工每周/每月整理</td><td>数据滞后，看不到执行力差异</td></tr>
+</table>
+
+<h3>一天的数据样例（大树餐厅，2026-11-10）</h3>
+<table>
+<tr><th>指标</th><th>数值</th></tr>
+<tr><td>总评价（点评 + 美团）</td><td>126 条</td></tr>
+<tr><td>需处理的中差评</td><td>24 条（出品 17、服务 3、价格与团购 2、卫生与环境 1、设施 1）</td></tr>
+<tr><td>4–4.5 星中 AI 判断无具体问题</td><td>35 条</td></tr>
+<tr><td>需上报（食品安全等）</td><td>1 条</td></tr>
+</table>
+<p class="note">来源：大树版系统 2026-11-11 的测试运行汇总。单日数据仅作示意，不代表长期均值。</p>
+<p>出品类问题占了七成，而且同一道招牌菜在多家门店被反复提到。这说明很多差评不是“某个店长没做好”，而是品牌层面的出品标准问题——这正是闭环和知识库要解决的。</p>
+</div>
+
+<!-- 3 定位 -->
+<div class="section">
+<h2>3. 产品定位：行业通用的口碑机器人</h2>
+<p class="lead">一句话：<b>连锁餐饮的“差评整改督导”</b>——每天自动把中差评变成店长当天能执行的任务，追踪到改好、不再复发，并让管理层看到每家店、每个店长的执行情况。</p>
+
+<h3>目标客户</h3>
+<table>
+<tr><th style="width:26%">维度</th><th>画像</th></tr>
+<tr><td>业态</td><td>堂食为主的连锁正餐、休闲餐饮（第二阶段扩展到快餐、茶饮、外卖为主的品牌）</td></tr>
+<tr><td>规模</td><td>10–300 家门店：人工督导已经管不过来，又没有自建系统的能力</td></tr>
+<tr><td>组织</td><td>有区域经理/督导体系，有品牌部或运营部</td></tr>
+<tr><td>办公软件</td><td>钉钉、企业微信、飞书之一</td></tr>
+</table>
+
+<h3>使用者与各自得到什么</h3>
+<table>
+<tr><th style="width:18%">角色</th><th>每天做什么</th><th style="width:34%">得到什么</th></tr>
+<tr><td>店长</td><td>收到被 @ 的差评，按方法整改，回传照片或说明，回复顾客，疑似恶意的当天申诉</td><td>知道该做什么、做到什么程度算完成</td></tr>
+<tr><td>区域经理</td><td>验收店长提交的整改，处理逾期</td><td>辖区门店的问题一目了然</td></tr>
+<tr><td>区域总</td><td>处理升级上来的逾期和复发</td><td>看到哪个区域、哪个店长执行力弱</td></tr>
+<tr><td>品牌部</td><td>抽查整改、维护知识库</td><td>发现品牌层面的共性问题（菜品、流程）</td></tr>
+<tr><td>老板</td><td>看每日简报、月度报告</td><td>口碑趋势、执行完成率、重点关注名单</td></tr>
+</table>
+
+<h3>与已有工具的区别</h3>
+<p>平台商家后台解决的是“看评价、回评价、申诉”；舆情或评价分析类工具解决的是“看趋势、看词云”。本产品解决的是<b>“改”</b>：把每条差评变成有人负责、有截止时间、有凭证、有验收、能追溯复发的任务。分析是副产品，执行闭环是核心。</p>
+<p class="note">市场上具体竞品及其能力需另行调研，本文不做断言。</p>
+</div>
+
+<!-- 4 业务闭环 -->
+<div class="section">
+<h2>4. 业务闭环设计</h2>
+<p>每条中差评都要走完“派发—执行—验收”，逾期、不合格、复发三种情况按 店长 → 区域经理 → 区域总 → 老板 逐级升级。</p>
+<figure>
+<svg viewBox="0 0 680 400" width="100%" role="img" aria-label="差评闭环八步">
+  <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6B7A70"/></marker></defs>
+  <g font-size="12" fill="#1D2620">
+  <!-- row1 -->
+  <rect x="20" y="20" width="140" height="56" rx="6" fill="#E6F1E9" stroke="#2F7A4D"/><text x="90" y="44" text-anchor="middle" font-weight="700">① 采集</text><text x="90" y="63" text-anchor="middle" font-size="10" fill="#5B675F">各平台评价，每日 T-1</text>
+  <rect x="190" y="20" width="140" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="260" y="44" text-anchor="middle" font-weight="700">② AI 分类</text><text x="260" y="63" text-anchor="middle" font-size="10" fill="#5B675F">类型、严重度、是否恶意</text>
+  <rect x="360" y="20" width="140" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="430" y="44" text-anchor="middle" font-weight="700">③ 生成整改方法</text><text x="430" y="63" text-anchor="middle" font-size="10" fill="#5B675F">基于知识库，注明出处</text>
+  <rect x="530" y="20" width="130" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="595" y="44" text-anchor="middle" font-weight="700">④ 派发</text><text x="595" y="63" text-anchor="middle" font-size="10" fill="#5B675F">群里 @ 店长，定截止</text>
+  <!-- row2 -->
+  <rect x="530" y="150" width="130" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="595" y="174" text-anchor="middle" font-weight="700">⑤ 店长执行</text><text x="595" y="193" text-anchor="middle" font-size="10" fill="#5B675F">回传照片/说明、回复、申诉</text>
+  <rect x="360" y="150" width="140" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="430" y="174" text-anchor="middle" font-weight="700">⑥ 验收与核验</text><text x="430" y="193" text-anchor="middle" font-size="10" fill="#5B675F">区域经理验收 + 自动核验</text>
+  <rect x="190" y="150" width="140" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="260" y="174" text-anchor="middle" font-weight="700">⑦ 复发检测</text><text x="260" y="193" text-anchor="middle" font-size="10" fill="#5B675F">30 天内同店同类问题</text>
+  <rect x="20" y="150" width="140" height="56" rx="6" fill="#E8EFFB" stroke="#2360C4" stroke-width="1.6"/><text x="90" y="174" text-anchor="middle" font-weight="700">⑧ 汇报与沉淀</text><text x="90" y="193" text-anchor="middle" font-size="10" fill="#5B675F">日报、月报、更新知识库</text>
+  <!-- escalation -->
+  <rect x="20" y="290" width="320" height="56" rx="6" fill="#FDF3E3" stroke="#B7791F"/><text x="180" y="314" text-anchor="middle" font-weight="700">逾期 / 不合格 / 复发 → 逐级升级</text><text x="180" y="333" text-anchor="middle" font-size="10" fill="#5B675F">区域经理 24h → 区域总 48h → 老板 72h（建议值）</text>
+  <rect x="370" y="290" width="290" height="56" rx="6" fill="#FDF3E3" stroke="#B7791F"/><text x="515" y="314" text-anchor="middle" font-weight="700">疑似恶意 → 店长当天向平台申诉</text><text x="515" y="333" text-anchor="middle" font-size="10" fill="#5B675F">同时照常回复顾客，申诉结果自动跟踪</text>
+  </g>
+  <g fill="none" stroke="#6B7A70" stroke-width="1.2">
+    <path d="M160 48H188" marker-end="url(#a1)"/><path d="M330 48H358" marker-end="url(#a1)"/><path d="M500 48H528" marker-end="url(#a1)"/>
+    <path d="M595 76V148" marker-end="url(#a1)"/><path d="M530 178H502" marker-end="url(#a1)"/><path d="M360 178H332" marker-end="url(#a1)"/><path d="M190 178H162" marker-end="url(#a1)"/>
+    <path d="M90 150V110H430V78" marker-end="url(#a1)" stroke-dasharray="4 3"/>
+    <path d="M260 206V288" marker-end="url(#a1)"/><path d="M430 206V250H310V288" marker-end="url(#a1)"/>
+    <path d="M595 206V288" marker-end="url(#a1)" stroke-dasharray="4 3"/>
+  </g>
+  <text x="300" y="104" font-size="10" fill="#5B675F">执行结果反哺知识库</text>
+</svg>
+<figcaption>图 1　差评闭环：八个环节与两类特殊路径</figcaption>
+</figure>
+
+<h3>处理规则（大树版已确定，产品化后可按品牌配置）</h3>
+<table>
+<tr><th style="width:24%">规则</th><th>内容</th></tr>
+<tr><td>处理范围</td><td>≤3.5 星全部处理，不存在“无效差评”；4–4.5 星由 AI 判断是否提出具体问题；5 星不处理</td></tr>
+<tr><td>问题类型与时限</td><td>食品安全 4 小时；疑似恶意当天；卫生与环境、出品、服务、情绪发泄、价格与团购 24 小时；设施、上菜与排队 48 小时</td></tr>
+<tr><td>凭证</td><td>环境卫生类要整改后照片；出品、服务类要书面说明；恶意类要申诉截图</td></tr>
+<tr><td>升级</td><td>逾期 24/48/72 小时依次到区域经理/区域总/老板；30 天内同类问题第 2/3/4 次依次升级</td></tr>
+<tr><td>抽查</td><td>品牌部每周抽查：食品安全和复发类全查，其余抽 20%；不合格退回，计入店长“退回次数”</td></tr>
+</table>
+</div>
+
+<!-- 5 现状 -->
+<div class="section">
+<h2>5. 现状：大树版已实现的内容</h2>
+<figure>
+<svg viewBox="0 0 680 300" width="100%" role="img" aria-label="大树版架构">
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6B7A70"/></marker></defs>
+  <g font-size="11" fill="#1D2620">
+  <rect x="10" y="10" width="660" height="200" rx="8" fill="#F7F9F6" stroke="#D6DDD5"/>
+  <text x="24" y="30" font-weight="700" font-size="12">阿里云 ECS（Ubuntu 22.04，与票据平台共用，独立目录）</text>
+  <rect x="24" y="44" width="190" height="70" rx="6" fill="#fff" stroke="#6B7A70"/><text x="119" y="66" text-anchor="middle" font-weight="700">定时任务 09:30</text><text x="119" y="84" text-anchor="middle" fill="#5B675F" font-size="10">daily.sh</text><text x="119" y="100" text-anchor="middle" fill="#5B675F" font-size="10">下载 → 处理</text>
+  <rect x="244" y="44" width="200" height="70" rx="6" fill="#fff" stroke="#6B7A70"/><text x="344" y="66" text-anchor="middle" font-weight="700">review_bot.py</text><text x="344" y="84" text-anchor="middle" fill="#5B675F" font-size="10">Playwright + Chromium（虚拟显示器）</text><text x="344" y="100" text-anchor="middle" fill="#5B675F" font-size="10">持久化登录、页面内调评价接口</text>
+  <rect x="474" y="44" width="182" height="70" rx="6" fill="#fff" stroke="#6B7A70"/><text x="565" y="66" text-anchor="middle" font-weight="700">phase1.py</text><text x="565" y="84" text-anchor="middle" fill="#5B675F" font-size="10">分类、生成、派发</text><text x="565" y="100" text-anchor="middle" fill="#5B675F" font-size="10">台账、汇总</text>
+  <rect x="244" y="134" width="200" height="60" rx="6" fill="#fff" stroke="#6B7A70"/><text x="344" y="158" text-anchor="middle" font-weight="700">评价文件 CSV / JSON</text><text x="344" y="176" text-anchor="middle" fill="#5B675F" font-size="10">data/点评美团评价_日期</text>
+  <rect x="474" y="134" width="182" height="60" rx="6" fill="#fff" stroke="#6B7A70"/><text x="565" y="158" text-anchor="middle" font-weight="700">SQLite + 执行台账</text><text x="565" y="176" text-anchor="middle" fill="#5B675F" font-size="10">koubei.db、执行台账.csv</text>
+  <rect x="10" y="232" width="150" height="56" rx="6" fill="#FFF7E8" stroke="#B7791F"/><text x="85" y="255" text-anchor="middle" font-weight="700">美团经营宝</text><text x="85" y="272" text-anchor="middle" fill="#5B675F" font-size="10">点评 + 美团评价</text>
+  <rect x="180" y="232" width="150" height="56" rx="6" fill="#FFF7E8" stroke="#B7791F"/><text x="255" y="255" text-anchor="middle" font-weight="700">阿里云百炼</text><text x="255" y="272" text-anchor="middle" fill="#5B675F" font-size="10">通义千问 qwen-plus</text>
+  <rect x="350" y="232" width="150" height="56" rx="6" fill="#FFF7E8" stroke="#B7791F"/><text x="425" y="255" text-anchor="middle" font-weight="700">钉钉企业应用机器人</text><text x="425" y="272" text-anchor="middle" fill="#5B675F" font-size="10">私聊：二维码、告警</text>
+  <rect x="520" y="232" width="150" height="56" rx="6" fill="#FFF7E8" stroke="#B7791F"/><text x="595" y="255" text-anchor="middle" font-weight="700">钉钉群机器人</text><text x="595" y="272" text-anchor="middle" fill="#5B675F" font-size="10">派发、@ 店长、汇总</text>
+  </g>
+  <g fill="none" stroke="#6B7A70" stroke-width="1.1">
+   <path d="M214 79H242" marker-end="url(#a2)"/><path d="M344 114V132" marker-end="url(#a2)"/><path d="M444 164H472" marker-end="url(#a2)"/><path d="M565 114V132" marker-end="url(#a2)"/>
+   <path d="M85 232V140H242" marker-end="url(#a2)" stroke-dasharray="4 3"/><path d="M255 232V214H520V116" marker-end="url(#a2)" stroke-dasharray="4 3"/>
+   <path d="M380 116V214H425V230" marker-end="url(#a2)" stroke-dasharray="4 3"/><path d="M620 196V230" marker-end="url(#a2)"/>
+  </g>
+</svg>
+<figcaption>图 2　大树版架构（单客户、单机部署）</figcaption>
+</figure>
+
+<table>
+<tr><th style="width:22%">模块</th><th>实现方式</th><th style="width:14%">状态</th></tr>
+<tr><td>评价下载</td><td>浏览器自动化打开经营宝评价页，在页面内调用评价列表接口（页面安全组件自动签名）；按天逐日、每页 50 条读取；点评与美团合并</td><td class="ok">已上线</td></tr>
+<tr><td>登录保持</td><td>浏览器登录状态持久化；过期时截取扫码二维码，上传钉钉并私聊多人；任一人扫码后继续</td><td class="ok">已上线</td></tr>
+<tr><td>AI 分类与生成</td><td>通义千问（OpenAI 兼容接口），JSON 输出；规则兜底（≤3.5 星不允许判为无需处理）；禁止编造标准和承诺</td><td class="ok">测试中</td></tr>
+<tr><td>派发</td><td>群自定义机器人，加签；正式模式按手机号 @ 店长，名单外门店 @ 管理员；每分钟限 20 条</td><td class="ok">测试中</td></tr>
+<tr><td>台账与汇总</td><td>SQLite 去重；执行台账 CSV；每日汇总从数据库统计，数字可对账</td><td class="ok">已上线</td></tr>
+<tr><td>执行追踪</td><td>回传、验收、升级、自动核验</td><td class="todo">第二期</td></tr>
+<tr><td>知识库</td><td>品牌标准 + 对策库 + 案例</td><td class="todo">方案中</td></tr>
+</table>
+
+<h3>大树版的局限（也是产品化要解决的）</h3>
+<ul>
+<li><b>单客户、单机</b>：配置写在 <code>.env</code>，规则写在代码里；换一个品牌需要重新部署一套。</li>
+<li><b>数据接入依赖浏览器自动化</b>：商家后台改版即失效；登录态要人工扫码维持；平台规则层面存在不确定性。</li>
+<li><b>只支持钉钉</b>。</li>
+<li><b>台账是文件</b>：管理层不能直接在系统里筛选、验收。</li>
+<li><b>AI 只有通用常识</b>：不知道品牌自己的出品标准，所以整改方法偏笼统。</li>
+</ul>
+</div>
+
+<!-- 6 总体架构 -->
+<div class="section">
+<h2>6. 行业通用版总体架构</h2>
+<p>采用分层架构：接入层把各平台评价统一成同一种数据；智能层负责分类和生成；流程层负责派发、追踪、升级；触达层适配不同办公软件。所有层都以“租户”（一个品牌）为隔离单位。</p>
+<figure>
+<svg viewBox="0 0 680 470" width="86%" style="display:block;margin:0 auto" role="img" aria-label="行业通用版分层架构">
+  <g font-size="11" fill="#1D2620">
+  <!-- side: admin -->
+  <rect x="560" y="10" width="110" height="390" rx="6" fill="#E8EFFB" stroke="#2360C4"/>
+  <text x="615" y="34" text-anchor="middle" font-weight="700">管理后台</text>
+  <text x="615" y="60" text-anchor="middle" font-size="10" fill="#33415C">门店与人员</text><text x="615" y="80" text-anchor="middle" font-size="10" fill="#33415C">规则配置</text><text x="615" y="100" text-anchor="middle" font-size="10" fill="#33415C">知识库编辑</text><text x="615" y="120" text-anchor="middle" font-size="10" fill="#33415C">执行台账</text><text x="615" y="140" text-anchor="middle" font-size="10" fill="#33415C">报表</text><text x="615" y="160" text-anchor="middle" font-size="10" fill="#33415C">平台授权</text><text x="615" y="180" text-anchor="middle" font-size="10" fill="#33415C">计费与租户</text>
+  <!-- layers -->
+  <rect x="10" y="10" width="535" height="60" rx="6" fill="#FFF7E8" stroke="#B7791F"/><text x="24" y="32" font-weight="700">触达层</text>
+  <text x="24" y="54" font-size="10" fill="#5B675F">钉钉（群机器人 @、企业应用私聊/接收）· 企业微信 · 飞书 · 统一的“发消息 / @ 人 / 收回传”接口</text>
+  <rect x="10" y="82" width="535" height="80" rx="6" fill="#fff" stroke="#6B7A70"/><text x="24" y="104" font-weight="700">流程层</text>
+  <text x="24" y="126" font-size="10" fill="#5B675F">案件状态机 · 规则引擎（时限、升级链、抽查比例、星级阈值）· 定时调度</text>
+  <text x="24" y="146" font-size="10" fill="#5B675F">执行追踪（回传、验收、退回）· 自动核验（是否回复、申诉状态）· 复发检测</text>
+  <rect x="10" y="174" width="535" height="80" rx="6" fill="#fff" stroke="#6B7A70"/><text x="24" y="196" font-weight="700">智能层</text>
+  <text x="24" y="218" font-size="10" fill="#5B675F">分类（类型、严重度、恶意识别）· 检索知识库 · 生成整改方法与回复话术</text>
+  <text x="24" y="238" font-size="10" fill="#5B675F">防编造校验（数字和承诺检查、引用溯源）· 模型适配（通义 / 其他 / 私有化）· 评测集</text>
+  <rect x="10" y="266" width="535" height="60" rx="6" fill="#fff" stroke="#6B7A70"/><text x="24" y="288" font-weight="700">数据层</text>
+  <text x="24" y="310" font-size="10" fill="#5B675F">统一评价模型 · 案件与事件流水 · 知识库（行业 / 品牌 / 门店三层）· 附件存储 · 按租户隔离</text>
+  <rect x="10" y="338" width="535" height="62" rx="6" fill="#E6F1E9" stroke="#2F7A4D"/><text x="24" y="360" font-weight="700">接入层</text>
+  <text x="24" y="382" font-size="10" fill="#33415C">官方服务商接口（优先）· 商家授权采集（过渡）· 文件导入（兜底）· 业务系统（POS/ERP，可选）</text>
+  <!-- infra -->
+  <rect x="10" y="414" width="660" height="46" rx="6" fill="#F2F4F1" stroke="#D6DDD5"/><text x="24" y="434" font-weight="700">基础设施</text>
+  <text x="24" y="451" font-size="10" fill="#5B675F">阿里云：容器/ECS · PostgreSQL · Redis 队列 · OSS · 百炼 · 密钥管理 · 日志与监控 · 备份（大客户可私有化部署）</text>
+  </g>
+</svg>
+<figcaption>图 3　行业通用版分层架构</figcaption>
+</figure>
+
+<h3>技术选型建议</h3>
+<table>
+<tr><th style="width:22%">部分</th><th>建议</th><th style="width:32%">理由</th></tr>
+<tr><td>后端</td><td>Python（FastAPI）+ 任务队列（Celery 或 RQ + Redis）</td><td>沿用大树版代码与 AI 生态</td></tr>
+<tr><td>数据库</td><td>PostgreSQL，所有表带 <code>tenant_id</code>，开启行级安全</td><td>多租户隔离；JSON 字段适合存 AI 结果</td></tr>
+<tr><td>附件</td><td>阿里云 OSS，按租户分目录，私有读 + 临时链接</td><td>店长回传照片量大</td></tr>
+<tr><td>采集执行器</td><td>Playwright 浏览器池，每个租户独立浏览器环境，登录态加密保存</td><td>过渡期必需；与主服务隔离部署</td></tr>
+<tr><td>大模型</td><td>默认阿里云百炼通义千问；适配层支持切换其他模型或私有化部署的开源模型</td><td>数据不出境；按客户要求选择</td></tr>
+<tr><td>前端</td><td>管理后台 Web（React）；店长端不做 App，全部在办公软件里完成</td><td>降低店长使用门槛</td></tr>
+<tr><td>部署</td><td>初期 Docker Compose 单机多容器；客户多了迁移到容器服务</td><td>先简单，后扩展</td></tr>
+</table>
+</div>
+
+<!-- 7 核心模块 -->
+<div class="section">
+<h2>7. 核心模块设计</h2>
+
+<h3>7.1 数据接入层</h3>
+<p>这是行业通用版最大的不确定性。三种接入方式按优先级排列：</p>
+<table>
+<tr><th style="width:18%">方式</th><th>做法</th><th style="width:30%">适用与风险</th></tr>
+<tr><td><b>官方服务商接口</b>（优先）</td><td>成为平台的技术服务商，经商家授权后调用评价查询接口</td><td>稳定、合规。美团技术服务合作中心对服务商公开了评价查询类接口（如到店综合的“单一门店查询评论数据”、外卖的“查询门店评价信息”）；<span class="risk">到店餐饮的大众点评评价是否开放、开放条件，需要向美团确认</span></td></tr>
+<tr><td><b>商家授权采集</b>（过渡）</td><td>即大树版做法：商家授权后，用浏览器在商家后台只读读取</td><td>能快速落地；页面改版会失效，需要人工扫码维持登录；在平台规则层面存在不确定性，规模化前须评估</td></tr>
+<tr><td><b>文件导入</b>（兜底）</td><td>商家从后台导出评价文件，上传到系统</td><td>零风险，但不是全自动</td></tr>
+</table>
+<p>需要接入的平台（按餐饮客户的重要性）：大众点评、美团（团购与外卖）、饿了么/淘宝闪购、抖音生活服务；可选：小红书等内容平台（公开内容，非商家后台），以及企业自有渠道（会员反馈、400 电话、小程序评价）。</p>
+<p>可选的业务系统对接（如天财商龙等 POS/ERP）：把差评和当天的菜品销量、门店排班、出餐时长放在一起看，能区分“偶发”和“结构性”问题。</p>
+
+<h3>7.2 统一数据模型</h3>
+<table>
+<tr><th style="width:20%">对象</th><th>主要字段</th></tr>
+<tr><td>租户</td><td>品牌名称、套餐、启用的平台与办公软件、规则配置</td></tr>
+<tr><td>组织</td><td>区域、门店（各平台门店 ID 映射、城市）、人员（角色：店长/代岗/区域经理/区域总/品牌部/老板，办公软件账号）</td></tr>
+<tr><td>评价</td><td>来源平台、平台评价 ID、门店、时间、星级与分项分、正文、图片、团购、是否已回复、商家回复、申诉状态</td></tr>
+<tr><td>案件</td><td>关联评价、问题类型（多选）、严重度、整改方法、引用的知识条目、截止时间、负责人、状态、退回次数、升级层级、复发关联</td></tr>
+<tr><td>案件事件</td><td>派发、提醒、回传、验收、退回、升级、申诉、关闭；每条带时间、操作人、附件</td></tr>
+<tr><td>知识条目</td><td>层级（行业/品牌/门店）、类型（标准/对策/档案/案例）、适用问题与菜品、内容、版本、有效性评分</td></tr>
+</table>
+<p>评价以“平台 + 平台评价 ID”去重；案件与事件分开存，所有统计（执行力、退回次数、时效）都从事件流水计算，保证可追溯、可对账。</p>
+</div>
+
+<div>
+<h3>7.3 AI 引擎与防编造机制</h3>
+<p>AI 的任务分三步，每一步都有约束：</p>
+<table>
+<tr><th style="width:18%">步骤</th><th>做什么</th><th style="width:36%">约束</th></tr>
+<tr><td>分类</td><td>主类型、所有类型、严重度、是否疑似恶意、是否上报、涉及菜品</td><td>类型来自固定清单；规则兜底（≤3.5 星不可判为无需处理；食品安全一律高严重度）</td></tr>
+<tr><td>检索</td><td>按门店、菜品、问题类型从知识库取出相关标准、对策、相似成功案例</td><td>三层优先级：门店 → 品牌 → 行业</td></tr>
+<tr><td>生成</td><td>2–3 条整改方法、回复话术、申诉理由</td><td>只能基于检索结果；每条方法注明引用的知识条目；没有依据的标“待补充标准”</td></tr>
+</table>
+<p><b>生成后的自动校验</b>（规则，不依赖 AI 自觉）：</p>
+<ul>
+<li>数字校验：整改方法里出现的克重、时长、温度等数字，必须能在引用的知识条目里找到，否则拦截重写；</li>
+<li>承诺校验：出现“赠送、折扣、免单、补偿”等词直接拦截；</li>
+<li>长度与格式：每条不超过 40 字，必须包含负责岗位。</li>
+</ul>
+<p><b>评测集</b>：每个品牌积累约 200 条人工标注的评价（类型、严重度、好的整改方法），每次改提示词或换模型都先跑一遍，看分类准确率、编造率、店长可执行性评分，再上线。</p>
+<p><b>成本</b>：一条评价一次调用；以大树 35 家店为例，每天需 AI 判断的评价约 50–60 条，用 qwen-plus 级别模型，月成本预计在几十元量级（估算，以实际账单为准）。模型成本不是主要成本。</p>
+
+<h3>7.4 工作流与规则引擎</h3>
+<figure>
+<svg viewBox="0 0 680 210" width="100%" role="img" aria-label="案件状态机">
+  <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6B7A70"/></marker></defs>
+  <g font-size="11" fill="#1D2620" text-anchor="middle">
+   <rect x="10" y="60" width="90" height="40" rx="20" fill="#fff" stroke="#6B7A70"/><text x="55" y="84">新建</text>
+   <rect x="130" y="60" width="90" height="40" rx="20" fill="#fff" stroke="#6B7A70"/><text x="175" y="84">已派发</text>
+   <rect x="250" y="60" width="90" height="40" rx="20" fill="#fff" stroke="#6B7A70"/><text x="295" y="84">已提交</text>
+   <rect x="370" y="60" width="90" height="40" rx="20" fill="#fff" stroke="#6B7A70"/><text x="415" y="84">已验收</text>
+   <rect x="490" y="60" width="90" height="40" rx="20" fill="#E6F1E9" stroke="#2F7A4D"/><text x="535" y="84">已关闭</text>
+   <rect x="130" y="150" width="90" height="40" rx="20" fill="#FDF3E3" stroke="#B7791F"/><text x="175" y="174">逾期</text>
+   <rect x="250" y="150" width="90" height="40" rx="20" fill="#FDF3E3" stroke="#B7791F"/><text x="295" y="174">已退回</text>
+   <rect x="250" y="0" width="90" height="36" rx="18" fill="#FDF3E3" stroke="#B7791F"/><text x="295" y="22">申诉中</text>
+   <rect x="590" y="150" width="80" height="40" rx="20" fill="#FBE9E5" stroke="#B8432C"/><text x="630" y="174">复发</text>
+  </g>
+  <g fill="none" stroke="#6B7A70" stroke-width="1.1">
+   <path d="M100 80H128" marker-end="url(#a3)"/><path d="M220 80H248" marker-end="url(#a3)"/><path d="M340 80H368" marker-end="url(#a3)"/><path d="M460 80H488" marker-end="url(#a3)"/>
+   <path d="M175 100V148" marker-end="url(#a3)"/><path d="M200 150V112H260V102" marker-end="url(#a3)" stroke-dasharray="3 3"/>
+   <path d="M415 100V170H342" marker-end="url(#a3)"/><path d="M270 150V104" marker-end="url(#a3)"/>
+   <path d="M200 60V18H248" marker-end="url(#a3)" stroke-dasharray="3 3"/><path d="M340 18H535V58" marker-end="url(#a3)" stroke-dasharray="3 3"/>
+   <path d="M580 80H630V148" marker-end="url(#a3)" stroke-dasharray="3 3"/>
+  </g>
+  <g font-size="9.5" fill="#5B675F"><text x="420" y="132">不合格</text><text x="208" y="134">催办后提交</text><text x="360" y="12">申诉成功</text><text x="624" y="118" text-anchor="end">30 天内再现</text></g>
+</svg>
+<figcaption>图 4　案件状态机（虚线为特殊路径）</figcaption>
+</figure>
+<p>规则全部做成租户配置：星级阈值、各类型时限和凭证、升级链和时间点、抽查比例、标红阈值、工作时间（夜间不提醒）。品牌在后台改，不需要改代码。</p>
+</div>
+
+<div>
+<h3>7.5 消息触达层</h3>
+<p>统一成四个动作：<b>发群消息并 @ 人、私聊、接收回复（文字和图片）、发交互卡片</b>，每种办公软件写一个适配器。</p>
+<table>
+<tr><th style="width:18%">办公软件</th><th>发群并 @ 人</th><th>私聊 / 接收回传</th><th style="width:22%">备注</th></tr>
+<tr><td>钉钉</td><td>群自定义机器人，按手机号 @（大树版已验证）</td><td>企业内部应用机器人，Stream 模式接收，无需公网地址</td><td>群机器人每分钟 20 条</td></tr>
+<tr><td>企业微信</td><td>群机器人</td><td>自建应用消息与回调</td><td>@ 的方式与限流需按官方文档实现</td></tr>
+<tr><td>飞书</td><td>群机器人</td><td>自建应用机器人与事件订阅</td><td>同上</td></tr>
+</table>
+<p class="note">企业微信、飞书的具体接口能力和限制以各自官方文档为准，开发时逐项验证。</p>
+
+<h3>7.6 执行追踪与自动核验</h3>
+<table>
+<tr><th style="width:22%">动作</th><th>怎么追踪</th><th style="width:20%">需要店长操作</th></tr>
+<tr><td>回复顾客</td><td>次日评价数据中的“已回复”字段自动核验</td><td>否</td></tr>
+<tr><td>平台申诉</td><td>评价数据中的申诉状态字段自动跟踪（字段含义待验证）</td><td>否</td></tr>
+<tr><td>整改凭证</td><td>店长回复机器人“#编号 + 照片 + 说明”，自动入台账</td><td>是，像聊天一样</td></tr>
+<tr><td>验收</td><td>区域经理回复“#编号 通过/退回 原因”，或在后台点选</td><td>区域经理</td></tr>
+<tr><td>是否改好</td><td>30 天内同店同类问题是否再现（复发检测）</td><td>否</td></tr>
+</table>
+
+<h3>7.7 报表</h3>
+<table>
+<tr><th style="width:18%">报表</th><th style="width:16%">时间</th><th>内容</th></tr>
+<tr><td>每日简报</td><td>每天上午</td><td>门店数、总评价、中差评、已发送、问题类型、申诉与上报、4–4.5 星情况、超期未办（大树版已实现前半部分，数字可对账）</td></tr>
+<tr><td>每日分析</td><td>每天上午</td><td>按品牌现有《评价分析表》口径的各门店指标、整改进度</td></tr>
+<tr><td>月度报告</td><td>每月 1 日</td><td>星级升降、差评率趋势、问题类型与菜品排行、申诉成功率、<b>店长执行力排名</b>（不合格退回次数、按时完成率、逾期、复发、申诉及时率、回复率）</td></tr>
+</table>
+
+<h3>7.8 管理后台</h3>
+<ul>
+<li><b>开通与配置</b>：品牌信息、平台授权、办公软件对接、规则模板（提供餐饮行业默认规则，一键套用后微调）。</li>
+<li><b>组织</b>：Excel 导入门店和人员（沿用大树版模板），平台门店自动匹配并人工确认。</li>
+<li><b>台账</b>：按门店、店长、状态、类型筛选；验收、退回、改派；导出。</li>
+<li><b>知识库</b>：编辑标准和对策；审核系统每周提出的“知识缺口”和“对策复盘”。</li>
+<li><b>报表</b>与<b>操作日志</b>。</li>
+</ul>
+</div>
+
+<!-- 8 知识库 -->
+<div class="section">
+<h2>8. 企业知识库：让整改方法“落到实处”</h2>
+<p>AI 给出笼统建议的根本原因，是它不知道这个品牌自己的标准。知识库把品牌的标准、做法和经验交给 AI，并让每天的执行结果不断修正它。</p>
+<figure>
+<svg viewBox="0 0 680 230" width="100%" role="img" aria-label="知识库三层与闭环">
+  <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6B7A70"/></marker></defs>
+  <g font-size="11" fill="#1D2620">
+   <rect x="10" y="10" width="260" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="140" y="32" text-anchor="middle" font-weight="700">门店层</text><text x="140" y="52" text-anchor="middle" font-size="10" fill="#5B675F">门店档案：取号方式、桌型、高峰、在装修…</text>
+   <rect x="10" y="80" width="260" height="56" rx="6" fill="#E6F1E9" stroke="#2F7A4D"/><text x="140" y="102" text-anchor="middle" font-weight="700">品牌层（核心）</text><text x="140" y="122" text-anchor="middle" font-size="10" fill="#5B675F">出品标准卡、SOP、品牌对策、历史成功案例</text>
+   <rect x="10" y="150" width="260" height="56" rx="6" fill="#fff" stroke="#6B7A70"/><text x="140" y="172" text-anchor="middle" font-weight="700">行业层</text><text x="140" y="192" text-anchor="middle" font-size="10" fill="#5B675F">餐饮通用问题—原因—对策基线（产品自带）</text>
+   <rect x="340" y="10" width="150" height="50" rx="6" fill="#fff" stroke="#6B7A70"/><text x="415" y="40" text-anchor="middle">差评进来</text>
+   <rect x="340" y="80" width="150" height="50" rx="6" fill="#fff" stroke="#6B7A70"/><text x="415" y="102" text-anchor="middle">检索 + 生成</text><text x="415" y="120" text-anchor="middle" font-size="10" fill="#5B675F">注明引用条目</text>
+   <rect x="520" y="80" width="150" height="50" rx="6" fill="#fff" stroke="#6B7A70"/><text x="595" y="102" text-anchor="middle">执行与验收</text><text x="595" y="120" text-anchor="middle" font-size="10" fill="#5B675F">是否复发</text>
+   <rect x="430" y="160" width="240" height="56" rx="6" fill="#E8EFFB" stroke="#2360C4"/><text x="550" y="182" text-anchor="middle" font-weight="700">每周给品牌部两份清单</text><text x="550" y="202" text-anchor="middle" font-size="10" fill="#5B675F">知识缺口 · 对策复盘（有效 / 无效）</text>
+  </g>
+  <g fill="none" stroke="#6B7A70" stroke-width="1.1">
+   <path d="M415 60V78" marker-end="url(#a4)"/><path d="M490 105H518" marker-end="url(#a4)"/><path d="M595 130V158" marker-end="url(#a4)"/>
+   <path d="M270 108H338" marker-end="url(#a4)"/><path d="M430 188H300V140" marker-end="url(#a4)" stroke-dasharray="4 3"/>
+  </g>
+  <text x="310" y="180" font-size="10" fill="#5B675F">审核后更新</text>
+</svg>
+<figcaption>图 5　知识库三层结构与自我修正闭环</figcaption>
+</figure>
+
+<h3>知识条目长什么样（示例）</h3>
+<table>
+<tr><th style="width:20%">字段</th><th>示例</th></tr>
+<tr><td>适用</td><td>菜品：招牌咖喱菜；问题：偏甜、面包泡软</td></tr>
+<tr><td>标准依据</td><td>《××出品标准卡》第 3、5 条（由品牌提供）</td></tr>
+<tr><td>常见原因</td><td>酱汁比例不对；面包提前浸泡；出餐等待过久</td></tr>
+<tr><td>标准动作</td><td>厨师长当天午市前按标准卡复核比例并试做一份，拍照回传</td></tr>
+<tr><td>凭证</td><td>试做照片 + 标准卡对照说明</td></tr>
+<tr><td>有效性</td><td>执行 12 次，30 天内复发 2 次（系统自动统计）</td></tr>
+</table>
+<p class="note">表中菜品与数字仅为格式示意，不是大树餐厅的实际标准。</p>
+
+<h3>冷启动：先抓高频问题</h3>
+<ol>
+<li>分析最近 90 天评价，按门店 × 菜品 × 问题类型统计高频问题排行；</li>
+<li>品牌部只针对前 20 个高频问题补充标准和对策（通常能覆盖大部分差评）；</li>
+<li>知识库先放在钉钉 AI 表格/文档中由品牌部编辑，系统每日同步；规模到几千条再考虑向量检索；</li>
+<li>行业层基线对策库由产品方维护，新客户开通即可用，品牌层逐步补齐。</li>
+</ol>
+<p>知识库是产品的长期壁垒：用得越久，品牌层和案例层越完整，建议越准，客户越难迁移。行业层基线则随着客户增多不断丰富（只沉淀去除品牌信息的通用对策，不跨租户共享品牌数据）。</p>
+</div>
+
+<!-- 9 部署安全合规 -->
+<div class="section">
+<h2>9. 部署、安全与合规</h2>
+<h3>部署形态</h3>
+<table>
+<tr><th style="width:20%">形态</th><th>适合</th><th style="width:40%">说明</th></tr>
+<tr><td>公有云 SaaS</td><td>大多数 10–100 店品牌</td><td>阿里云国内地域部署，数据不出境；按租户隔离</td></tr>
+<tr><td>专属部署</td><td>100 店以上或对数据敏感的品牌</td><td>部署在客户自己的云账号，模型可用私有化部署的开源模型</td></tr>
+</table>
+
+<h3>安全措施</h3>
+<ul>
+<li><b>隔离</b>：数据库行级安全 + 应用层租户校验；附件按租户分目录；采集浏览器环境按租户独立。</li>
+<li><b>凭证</b>：不保存商家平台账号密码；登录态、办公软件密钥、模型密钥加密存储（云密钥管理服务）。</li>
+<li><b>最小权限</b>：系统对平台只读，不自动回复、不自动申诉；办公软件应用只申请必要权限。</li>
+<li><b>审计</b>：所有派发、验收、配置修改留日志。</li>
+<li><b>备份</b>：数据库每日备份，保留 30 天（建议值）。</li>
+</ul>
+
+<h3>合规要点</h3>
+<table>
+<tr><th style="width:22%">事项</th><th>做法</th></tr>
+<tr><td>个人信息</td><td>员工手机号、顾客昵称属于个人信息，按《个人信息保护法》做最小化收集、明确用途、加密存储、可删除；顾客昵称不出现在派发消息里</td></tr>
+<tr><td>平台规则</td><td>浏览器采集商家后台需评估与平台协议的兼容性；规模化前优先申请官方服务商接口</td></tr>
+<tr><td>模型调用</td><td>使用国内合规的大模型服务；与客户在合同中约定数据处理范围</td></tr>
+<tr><td>合同</td><td>与客户签订数据处理协议，明确数据归属（客户）、保存期限、退出时删除</td></tr>
+</table>
+<p class="note">以上为技术侧的合规考虑，不构成法律意见；正式商用前建议请律师审核。</p>
+</div>
+
+<!-- 10 商业 -->
+<div class="section">
+<h2>10. 商业模式与交付方式</h2>
+<h3>收费结构（假设，待测算与验证）</h3>
+<table>
+<tr><th style="width:22%">项目</th><th>方式</th></tr>
+<tr><td>订阅费</td><td>按门店数按年订阅；分基础版（采集 + 分类 + 派发 + 日报）与专业版（执行追踪、知识库、月报与执行力排名）</td></tr>
+<tr><td>实施费</td><td>首次开通：组织导入、规则配置、知识库冷启动（高频问题分析 + 前 20 个问题的标准梳理）</td></tr>
+<tr><td>增值服务</td><td>专属部署、业务系统对接、驻场运营（FDE）</td></tr>
+</table>
+<p>具体价格需在 3–5 家种子客户中验证：客户愿意为“少一条差评、多一分星级”付多少钱，以及实施和客户成功的人力成本。模型和服务器成本占比很低，主要成本在实施与客户成功。</p>
+
+<h3>交付方式：FDE（深入客户现场交付）</h3>
+<p>餐饮客户的差异主要在组织和流程，而不在技术。早期每个客户都由交付人员到现场：梳理组织和升级链、导入名单、建立知识库冷启动、陪跑两周。交付中沉淀的规则模板和行业对策，反过来降低下一个客户的交付成本。</p>
+
+<h3>用来证明价值的指标（以大树为基线）</h3>
+<table>
+<tr><th style="width:30%">指标</th><th>定义</th><th style="width:22%">目标（建议）</th></tr>
+<tr><td>中差评触达率</td><td>次日上午前派发到责任人的比例</td><td>100%</td></tr>
+<tr><td>按时完成率</td><td>截止前提交凭证的比例</td><td>≥ 90%</td></tr>
+<tr><td>中差评回复率</td><td>时限内回复顾客的比例</td><td>≥ 95%</td></tr>
+<tr><td>30 天复发率</td><td>同店同类问题 30 天内再现的比例</td><td>逐月下降</td></tr>
+<tr><td>门店星级</td><td>月度平均星级</td><td>试点 3 个月内不下降，问题门店回升</td></tr>
+</table>
+<p class="note">目标值为建议，需在大树试点中以实际基线校准。</p>
+</div>
+
+<!-- 11 路线图 -->
+<div class="section">
+<h2>11. 路线图（建议排期）</h2>
+<figure>
+<svg viewBox="0 0 680 250" width="100%" role="img" aria-label="路线图">
+  <g font-size="10" fill="#5B675F">
+   <line x1="120" y1="30" x2="670" y2="30" stroke="#D6DDD5"/>
+   <text x="120" y="22">2026-11</text><text x="212" y="22">2027-01</text><text x="304" y="22">2027-03</text><text x="396" y="22">2027-05</text><text x="488" y="22">2027-07</text><text x="580" y="22">2027-09</text>
+  </g>
+  <g font-size="11" fill="#1D2620">
+   <text x="10" y="62" font-weight="700">P0 大树验证</text><rect x="120" y="48" width="92" height="20" rx="4" fill="#E6F1E9" stroke="#2F7A4D"/>
+   <text x="10" y="102" font-weight="700">P1 产品化 MVP</text><rect x="212" y="88" width="92" height="20" rx="4" fill="#E8EFFB" stroke="#2360C4"/>
+   <text x="10" y="142" font-weight="700">P2 种子客户</text><rect x="304" y="128" width="138" height="20" rx="4" fill="#FFF7E8" stroke="#B7791F"/>
+   <text x="10" y="182" font-weight="700">P3 规模化</text><rect x="442" y="168" width="228" height="20" rx="4" fill="#F2F4F1" stroke="#6B7A70"/>
+  </g>
+  <g font-size="9.5" fill="#5B675F">
+   <text x="218" y="62">第一期上线、执行追踪、知识库起步、建立指标基线</text>
+   <text x="310" y="102">多租户、后台、PostgreSQL、钉钉 + 企业微信、规则模板</text>
+   <text x="448" y="142">3–5 家客户；多平台接入；官方接口落地；行业对策库</text>
+   <text x="448" y="212">飞书、专属部署、计费、BI</text>
+  </g>
+  <g font-size="10" fill="#B8432C"><path d="M212 40l5 5-5 5-5-5z" fill="#B8432C"/><text x="160" y="240">◆ 关卡：大树试点达成指标 → 启动产品化；种子客户续费意向 → 启动规模化</text></g>
+</svg>
+<figcaption>图 6　路线图（日期为建议，按验证结果调整）</figcaption>
+</figure>
+
+<table>
+<tr><th style="width:18%">阶段</th><th style="width:18%">建议时间</th><th>交付内容</th><th style="width:22%">进入下一阶段的条件</th></tr>
+<tr><td>P0 大树验证</td><td>2026-11 ~ 2027-01</td><td>第一期正式派发；第二期执行追踪（回传、验收、逾期升级、自动核验）；90 天高频问题分析与知识库冷启动；月报与执行力排名</td><td>连续 4 周触达率 100%、按时完成率和回复率达标；老板认可</td></tr>
+<tr><td>P1 产品化 MVP</td><td>2027-01 ~ 2027-03</td><td>多租户数据模型、管理后台、规则配置化、钉钉与企业微信适配、行业规则模板；大树迁移到新架构</td><td>大树在新架构上稳定运行；可在 1 周内开通新客户</td></tr>
+<tr><td>P2 种子客户</td><td>2027-03 ~ 2027-06</td><td>3–5 家不同规模客户；饿了么/淘宝闪购、抖音接入；官方服务商接口申请与落地；行业对策库</td><td>续费或付费意向；单客户交付成本可控</td></tr>
+<tr><td>P3 规模化</td><td>2027 下半年</td><td>飞书适配、专属部署、计费系统、BI 报表、渠道合作</td><td>—</td></tr>
+</table>
+</div>
+
+<!-- 12 风险 -->
+<div class="section">
+<h2>12. 风险与应对</h2>
+<table>
+<tr><th style="width:24%">风险</th><th style="width:12%">影响</th><th>应对</th></tr>
+<tr><td>平台数据接入受限（官方接口不开放、采集被风控或改版）</td><td class="risk">高</td><td>尽早与美团沟通服务商资质；采集模块与主系统解耦；保留文件导入兜底；对客户如实说明</td></tr>
+<tr><td>AI 建议不可执行或编造</td><td class="risk">高</td><td>知识库 + 引用溯源 + 生成后规则校验 + 评测集；试点期品牌部复核</td></tr>
+<tr><td>店长不配合、流于形式</td><td>中</td><td>店长端零学习成本（在办公软件里完成）；凭证 + 抽查 + 复发检测；执行力排名进管理层视野</td></tr>
+<tr><td>多租户数据泄露</td><td>中</td><td>行级安全、租户校验测试、密钥加密、审计；大客户专属部署</td></tr>
+<tr><td>办公软件接口限制（限流、@ 能力）</td><td>中</td><td>消息合并、限速队列；按官方文档逐项验证</td></tr>
+<tr><td>交付成本高、难复制</td><td>中</td><td>规则模板与行业对策库沉淀；后台自助配置；FDE 只做差异部分</td></tr>
+<tr><td>个人信息与合规</td><td>中</td><td>最小化收集、数据处理协议、律师审核</td></tr>
+</table>
+</div>
+
+<!-- 13 决策 -->
+<div class="section">
+<h2>13. 需要决策的事项</h2>
+<table>
+<tr><th style="width:6%">#</th><th>事项</th><th style="width:26%">建议</th></tr>
+<tr><td>1</td><td>大树：门店人员名单、群的形式（一个大群 / 每店一群）</td><td>先一个大群，横向可见</td></tr>
+<tr><td>2</td><td>大树：店长回传方式（群里 @ 机器人 / 私聊）、验收人（区域经理 / 品牌部）、申诉结果是否计入考核</td><td>群里回传；区域经理验收；申诉结果先不计入</td></tr>
+<tr><td>3</td><td>大树：升级时限、抽查比例、标红阈值、处理时限的最终值</td><td>先用本文建议值试运行 4 周再调</td></tr>
+<tr><td>4</td><td>大树：提供出品标准卡、SOP、培训手册，确定知识库负责人</td><td>品牌部牵头</td></tr>
+<tr><td>5</td><td>产品：是否启动行业通用版，以什么主体运营（如光之流明）</td><td>以大树试点指标为关卡决定</td></tr>
+<tr><td>6</td><td>产品：与美团接洽服务商资质与评价接口</td><td>尽早启动，周期不可控</td></tr>
+<tr><td>7</td><td>产品：首批种子客户名单</td><td>3–5 家不同规模、不同办公软件</td></tr>
+<tr><td>8</td><td>大树数据与产品的关系：大树的品牌知识库归大树，行业层只沉淀脱敏的通用对策</td><td>在合同中写明</td></tr>
+</table>
+</div>
+
+<!-- 附录 -->
+<div class="section">
+<h2>附录 A：大树版配置项</h2>
+<table>
+<tr><th style="width:36%">配置</th><th>说明</th></tr>
+<tr><td><code>DINGTALK_APP_KEY / APP_SECRET / ROBOT_CODE</code></td><td>钉钉企业内部应用（私聊、二维码）</td></tr>
+<tr><td><code>DINGTALK_NOTIFY_MOBILES</code></td><td>管理员（告警、名单外门店 @ 谁）</td></tr>
+<tr><td><code>DINGTALK_LOGIN_MOBILES</code></td><td>收登录二维码的人，可多人</td></tr>
+<tr><td><code>DINGTALK_GROUP_WEBHOOK / GROUP_SECRET</code></td><td>派发群的自定义机器人</td></tr>
+<tr><td><code>DASHSCOPE_API_KEY / AI_MODEL</code></td><td>阿里云百炼，默认 qwen-plus</td></tr>
+<tr><td><code>DISPATCH_MODE</code></td><td>test：发群不 @；live：@ 店长</td></tr>
+<tr><td><code>STORE_ROSTER</code></td><td>门店人员名单 Excel</td></tr>
+<tr><td><code>STAR_MUST_HANDLE / STAR_AI_CHECK</code></td><td>3.5 / 4.5</td></tr>
+<tr><td><code>MAX_SEND_PER_RUN</code></td><td>单次最多发送 40 条</td></tr>
+</table>
+<p>代码仓库：GitHub 私有仓库 AllenLi666/koubei-assistant（含 README、开发约定 AGENTS.md、项目状态 docs/STATUS.md、经营宝接口说明、本地测试）。</p>
+
+<h2 style="margin-top:20pt">附录 B：术语</h2>
+<table>
+<tr><th style="width:22%">术语</th><th>含义</th></tr>
+<tr><td>中差评</td><td>本文指需要门店处理的评价：≤3.5 星，以及 4–4.5 星中提出具体问题的</td></tr>
+<tr><td>案件</td><td>一条需要处理的中差评对应的整改任务</td></tr>
+<tr><td>租户</td><td>行业版里的一个品牌客户，数据和配置互相隔离</td></tr>
+<tr><td>复发</td><td>30 天内同一门店再次出现同类问题</td></tr>
+<tr><td>退回</td><td>验收或抽查不合格，要求店长重新整改</td></tr>
+<tr><td>知识缺口</td><td>AI 因为没有品牌标准而标注“待补充标准”的问题</td></tr>
+<tr><td>FDE</td><td>深入客户现场、发现需求并交付方案的工程化交付方式</td></tr>
+<tr><td>T-1</td><td>前一天的数据</td></tr>
+</table>
+</div>
+
+</body></html>

@@ -62,6 +62,10 @@
 - 钉钉应用描述等字段不接受 `@`、顿号、分号等符号。
 - 群自定义机器人每分钟最多 20 条，超了会被限流 10 分钟。
 
+## 规划文档
+
+- `docs/餐饮口碑智能体_规划与技术架构_v0.1.pdf`：整体规划、行业通用版技术架构、知识库、商业模式、路线图（源文件 `docs/source/规划与技术架构.html`，用 `python3 docs/source/build_pdf.py` 重新生成）
+
 ## 相关链接（仅用户本人可打开）
 
 - 方案文档《大树口碑助手 · 差评闭环管理方案》：https://claude.ai/artifact/SKrKLkYwGAsvbZqstLvpRa
