@@ -13,7 +13,7 @@ sudo apt-get install -y xvfb python3-venv fonts-wqy-microhei
 echo "== 2/5 创建独立的 Python 环境"
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install -q -U pip -i https://mirrors.aliyun.com/pypi/simple/
-.venv/bin/pip install -q playwright openpyxl -i https://mirrors.aliyun.com/pypi/simple/
+.venv/bin/pip install -q playwright openpyxl dingtalk-stream -i https://mirrors.aliyun.com/pypi/simple/
 
 echo "== 3/5 安装浏览器依赖库"
 sudo "$DIR/.venv/bin/python" -m playwright install-deps chromium

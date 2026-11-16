@@ -61,6 +61,8 @@ class H(BaseHTTPRequestHandler):
             p = os.path.join(QR_DIR, os.path.basename(u.path))
             if os.path.exists(p): return self.send(200, open(p, 'rb').read(), 'image/png')
             return self.send(404, 'nf')
+        if u.path.startswith('/files/'):
+            return self.send(200, b'\x89PNG\r\n\x1a\n' + b'0' * 2000, 'image/png')
         if u.path == '/state': return self.send(200, json.dumps(STATE, ensure_ascii=False), 'application/json')
         self.send(404, 'nf')
     def do_POST(self):
@@ -102,10 +104,20 @@ class H(BaseHTTPRequestHandler):
             STATE['upload_png'] = b'\x89PNG' in raw; STATE['upload_bytes'] = len(raw)
             STATE['upload_ctype'] = self.headers.get('Content-Type', '')[:30]
             return self.send(200, json.dumps({'errcode': 0, 'media_id': '@lADP_media_1'}), 'application/json')
+        if u.path == '/v1.0/robot/groupMessages/send':
+            assert self.headers.get('x-acs-dingtalk-access-token') == 'TOK123'
+            b = json.loads(body); p = json.loads(b['msgParam'])
+            STATE.setdefault('group_msgs', []).append({'conv': b['openConversationId'], 'key': b['msgKey'],
+                                                       'title': p.get('title'), 'text': p.get('text'), 'photo': p.get('photoURL')})
+            open(LOG, 'a').write(json.dumps({'group_app': b}, ensure_ascii=False) + '\n')
+            return self.send(200, json.dumps({'processQueryKey': 'pqk-g'}), 'application/json')
+        if u.path == '/v1.0/robot/messageFiles/download':
+            b = json.loads(body)
+            return self.send(200, json.dumps({'downloadUrl': f'http://127.0.0.1:{PORT}/files/{b["downloadCode"]}.png'}), 'application/json')
         if u.path == '/v1.0/robot/oToMessages/batchSend':
             assert self.headers.get('x-acs-dingtalk-access-token') == 'TOK123'
             b = json.loads(body); p = json.loads(b['msgParam'])
-            STATE['msgs'].append({'robot': b['robotCode'], 'to': b['userIds'], 'key': b['msgKey'], 'title': p.get('title'), 'photo': p.get('photoURL')})
+            STATE['msgs'].append({'robot': b['robotCode'], 'to': b['userIds'], 'key': b['msgKey'], 'title': p.get('title'), 'text': p.get('text'), 'photo': p.get('photoURL')})
             open(LOG, 'a').write(json.dumps(b, ensure_ascii=False) + '\n')
             if b['msgKey'] == 'sampleImageMsg':
                 def scan():

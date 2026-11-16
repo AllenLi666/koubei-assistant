@@ -162,6 +162,43 @@ class DingTalk:
             log(f'⚠ 有 {len(bad)} 人没收到（不在应用可见范围或被限流）')
         return True
 
+    def send_uids(self, uids, msg_key, msg_param):
+        """按钉钉 userId 私聊发送（店长回复时已知 userId，不必再查手机号）。"""
+        r = self._req(f'{DT_API}/v1.0/robot/oToMessages/batchSend',
+                      {'robotCode': self.robot_code, 'userIds': list(uids), 'msgKey': msg_key,
+                       'msgParam': json.dumps(msg_param, ensure_ascii=False)},
+                      headers={'x-acs-dingtalk-access-token': self.token()})
+        if not r.get('processQueryKey'):
+            raise RuntimeError(f'钉钉发送失败：{r}')
+        return True
+
+    def group_send(self, open_conversation_id, msg_key, msg_param):
+        """企业应用机器人发群消息（机器人需已在群里）。"""
+        r = self._req(f'{DT_API}/v1.0/robot/groupMessages/send',
+                      {'robotCode': self.robot_code, 'openConversationId': open_conversation_id,
+                       'msgKey': msg_key, 'msgParam': json.dumps(msg_param, ensure_ascii=False)},
+                      headers={'x-acs-dingtalk-access-token': self.token()})
+        if not r.get('processQueryKey'):
+            raise RuntimeError(f'群消息发送失败：{r}')
+        return True
+
+    def download_file(self, download_code):
+        """下载用户发给机器人的图片，返回字节。"""
+        r = self._req(f'{DT_API}/v1.0/robot/messageFiles/download',
+                      {'robotCode': self.robot_code, 'downloadCode': download_code},
+                      headers={'x-acs-dingtalk-access-token': self.token()})
+        url = r.get('downloadUrl')
+        if not url:
+            raise RuntimeError(f'获取图片下载地址失败：{r}')
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            return resp.read()
+
+    def mobile_of(self, uid):
+        for m, u in self._uid.items():
+            if u == uid:
+                return m
+        return None
+
     def markdown(self, title, text, mobiles=None):
         return self.send('sampleMarkdown', {'title': title, 'text': text}, mobiles)
 

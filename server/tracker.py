@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""
+大树口碑助手 · 第二期：执行追踪
+
+流程：
+  派发（phase1，私聊店长）→ 店长在私聊里回复“#编号 + 执行情况”，可附照片
+  → 自动转到监督群（只有老板和品牌部，机器人「大树口碑助手」在群里）
+  → 品牌部在监督群里 @大树口碑助手 “#编号 通过” 或 “#编号 退回 原因”
+  → 退回的私聊通知店长，重新计时
+  → 逾期：截止前 2 小时提醒店长；逾期提醒店长；超 24 小时通知区域经理；
+    超 48 小时通知区域总；超 72 小时在监督群列出
+
+测试模式（DISPATCH_MODE=test）：本该发给店长、区域经理、区域总的消息，都发给管理员
+（DINGTALK_NOTIFY_MOBILES），并注明正式上线后发给谁；管理员可以代任何门店回复。
+
+用法：
+  ./track.sh listen                常驻运行：接收钉钉消息 + 每 10 分钟检查逾期（由系统服务启动）
+  ./track.sh tick                  立即检查一次逾期
+  ./track.sh 状态 379              查看 #379 的全部记录
+  ./track.sh 模拟回复 379 内容     不经过钉钉，模拟店长回复（排查问题用）
+  ./track.sh 模拟逾期 379 25       把 #379 的截止时间改到 25 小时前，再检查一次（测试升级用）
+  ./track.sh 待验收                列出已提交、待品牌部验收的
+"""
+
+import datetime as dt
+import json
+import re
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review_bot as rb  # noqa: E402
+import phase1 as p1      # noqa: E402
+
+ENV, log, TZ, DT = rb.ENV, rb.log, rb.TZ, rb.DT
+PHOTO_DIR = p1.DATA_DIR / 'photos'
+
+REMIND_BEFORE_H = float(ENV.get('REMIND_BEFORE_HOURS') or 2)
+ESC_H = [float(x) for x in (ENV.get('ESCALATE_HOURS') or '24,48,72').split(',')]
+QUIET = tuple(int(x) for x in (ENV.get('QUIET_HOURS') or '22,8').split(','))   # 22 点到 8 点不发提醒
+REVIEWER_MOBILES = [m.strip() for m in (ENV.get('DINGTALK_REVIEWER_MOBILES') or '').split(',') if m.strip()]
+OPEN = ('待处理', '已退回')
+
+
+def now():
+    return dt.datetime.now(TZ)
+
+
+def ts():
+    return now().isoformat(timespec='seconds')
+
+
+def parse_dt(s):
+    d = dt.datetime.fromisoformat(s)
+    return d if d.tzinfo else d.replace(tzinfo=TZ)
+
+
+# ---------------- 基础 ----------------
+def con_():
+    return p1.db_connect()
+
+
+def kv_get(con, k):
+    r = con.execute('SELECT value FROM kv WHERE key=?', (k,)).fetchone()
+    return r[0] if r else None
+
+
+def kv_set(con, k, v):
+    con.execute('INSERT OR REPLACE INTO kv(key, value) VALUES (?,?)', (k, v))
+    con.commit()
+
+
+def event(con, case_id, typ, actor, content=''):
+    con.execute('INSERT INTO events(case_id, ts, type, actor, content) VALUES (?,?,?,?,?)',
+                (case_id, ts(), typ, actor, content))
+    con.commit()
+
+
+def admins():
+    return list(DT.mobiles)
+
+
+def reviewers():
+    return REVIEWER_MOBILES or admins()
+
+
+def roster_info(store):
+    return p1.load_roster().get(p1.norm(store)) or {}
+
+
+def store_label(con, case):
+    r = con.execute('SELECT city FROM reviews WHERE review_id=?', (case['review_id'],)).fetchone()
+    city = (r[0] if r else '') or ''
+    city = city[:-1] if city.endswith('市') else city
+    return f'{city}·{case["store"]}' if city else case['store']
+
+
+def known_mobiles():
+    """本程序可能遇到的所有人：管理员、品牌部、名单里的店长/代岗/区域经理/区域总。"""
+    ms = set(admins()) | set(reviewers())
+    for info in p1.load_roster().values():
+        for k in ('manager_mobile', 'backup_mobile', 'area_mgr_mobile', 'area_head_mobile'):
+            if info.get(k):
+                ms.add(info[k])
+    return ms
+
+
+def mobile_of(uid):
+    m = DT.mobile_of(uid)
+    if m:
+        return m
+    for mob in known_mobiles():   # 预先把已知手机号换成 userId，建立反查表
+        try:
+            DT.userid(mob)
+        except Exception as e:
+            log('手机号查钉钉用户失败：', mob[:3] + '****', e)
+    return DT.mobile_of(uid)
+
+
+# ---------------- 发送 ----------------
+def supervision_conv():
+    return kv_get(con_(), 'supervision_conv') or ENV.get('SUPERVISION_CONVERSATION_ID', '')
+
+
+def supervise_send(title, text, images=()):
+    """发到监督群（老板 + 品牌部）。没绑定时返回 False，由调用方决定怎么办。"""
+    cid = supervision_conv()
+    if not cid:
+        return False
+    DT.group_send(cid, 'sampleMarkdown', {'title': title, 'text': text})
+    for png in images:
+        DT.group_send(cid, 'sampleImageMsg', {'photoURL': DT.upload_image(png)})
+    return True
+
+
+def to_supervision(title, text, images=()):
+    """发监督群；没绑定或失败就私聊管理员并提醒绑定。"""
+    try:
+        if supervise_send(title, text, images):
+            return 'group'
+    except Exception as e:
+        log('发监督群失败，改为私聊管理员：', e)
+    DT.markdown(title, text + '\n\n> 监督群还没绑定：在监督群里 @大树口碑助手 发送“绑定监督群”')
+    for png in images:
+        DT.image(png)
+    return 'admin'
+
+
+def notify_person(role_name, mobile, title, text, who_desc=''):
+    """发给店长 / 区域经理 / 区域总。测试模式或没有手机号时发给管理员。"""
+    if p1.MODE == 'live' and mobile:
+        DT.markdown(title, text, mobiles=[mobile])
+        return mobile
+    if p1.MODE == 'live':
+        text = f'> ⚠ 人员名单里没有{role_name}的手机号，先发给你\n\n' + text
+    else:
+        text = f'> 测试模式：正式上线后发给 {who_desc or role_name}\n\n' + text
+    DT.markdown(title, text)
+    return ','.join(admins())
+
+
+def case_brief(con, c):
+    acts = json.loads(c['actions'] or '[]')
+    content = (c['content'] or '（只打了星级）').replace('\n', ' ')
+    content = content[:80] + ('……' if len(content) > 80 else '')
+    return (f"{store_label(con, c)} · {c['category']} · {c['platform']} {c['star']} 星\n\n"
+            f"> {content}\n\n**整改要求**：" + '；'.join(acts))
+
+
+# ---------------- 收到消息 ----------------
+HELP_MANAGER = ('**怎么回复差评处理情况**\n\n'
+                '1. 直接回复：#编号 + 执行情况和结果，例如“#379 已核对牛肉沙拉装盘量，偏少的已纠正”\n\n'
+                '2. 照片：先发文字，再直接发照片，会自动归到刚才那条\n\n'
+                '3. 发“待办”查看你还没处理的差评')
+HELP_REVIEWER = ('**监督群可用的指令**（先 @大树口碑助手）\n\n'
+                 '- #379 通过\n\n- #379 退回 原因\n\n- #379：查看详情\n\n- 待验收：列出已提交、待验收的\n\n'
+                 '- 绑定监督群：把当前群设为监督群（只需一次）')
+
+
+def open_cases_for(con, mobile):
+    rows = con.execute(f"SELECT * FROM cases WHERE status IN ('待处理','已退回') AND sent_at IS NOT NULL "
+                       f"ORDER BY case_id").fetchall()
+    if mobile in admins() and p1.MODE != 'live':
+        return rows                                   # 测试模式：管理员代所有门店
+    return [r for r in rows if mobile and mobile in (r['sent_to'] or '').split(',')]
+
+
+def can_handle(con, mobile, c):
+    if mobile in admins():
+        return True
+    return bool(mobile) and mobile in (c['sent_to'] or '').split(',')
+
+
+def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loader=None, n_images=0):
+    """处理一条收到的消息，返回要回复给发送者的 markdown 文字（None 表示不回复）。
+    conv_type: '1' 私聊，'2' 群聊；image_loader(i) 返回第 i 张图片的字节。"""
+    con = con_()
+    mobile = mobile_of(sender_uid) or ''
+    text = ' '.join(t for t in texts if t).strip()
+    text = re.sub(r'@\S+', '', text).strip()
+
+    if conv_type == '2':
+        return handle_group(con, mobile, sender_nick, conv_id, text)
+
+    # ---- 私聊：店长 ----
+    if not text and not n_images:
+        return '目前只支持文字和图片，请用文字回复执行情况，例如“#379 已处理……”'
+    if text in ('帮助', '?', '？', 'help'):
+        return HELP_MANAGER
+    if text in ('待办', '我的待办'):
+        rows = open_cases_for(con, mobile)
+        if not rows:
+            return '你目前没有待处理的差评 👍'
+        return '**你的待办**\n\n' + '\n\n'.join(
+            f"- #{r['case_id']} {store_label(con, r)} · {r['category']} · 截止 {p1.fmt_dt(parse_dt(r['deadline']))}"
+            + ('（已退回）' if r['status'] == '已退回' else '') for r in rows)
+
+    m = re.search(r'#\s*(\d+)', text)
+    case = None
+    if m:
+        case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(m.group(1)),)).fetchone()
+        if not case:
+            return f'没有找到编号 #{m.group(1)}，请核对后重发'
+        if not can_handle(con, mobile, case):
+            return f'#{case["case_id"]} 不是发给你的差评，如有疑问请联系品牌部'
+        body = (text[:m.start()] + text[m.end():]).strip(' ，,：:')
+    else:
+        last = kv_get(con, f'ctx:{sender_uid}')
+        if last and n_images and not text:
+            cid, t0 = last.split('|')
+            if time.time() - float(t0) < 1800:
+                case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(cid),)).fetchone()
+        if case is None:
+            rows = open_cases_for(con, mobile)
+            if len(rows) == 1:
+                case = rows[0]
+            elif not rows:
+                return '没有需要你回复的差评。发“帮助”查看用法'
+            else:
+                return ('请在开头写上编号，例如“#' + str(rows[0]['case_id']) + ' 已处理……”。你的待办：\n\n'
+                        + '\n\n'.join(f"- #{r['case_id']} {store_label(con, r)} · {r['category']}" for r in rows[:10]))
+        body = text
+
+    if case['status'] == '已验收':
+        return f'#{case["case_id"]} 已经验收通过，不需要再提交。'
+
+    # 保存照片
+    photos = json.loads(case['reply_photos'] or '[]')
+    new_pngs = []
+    for i in range(n_images):
+        try:
+            png = image_loader(i)
+            d = PHOTO_DIR / str(case['case_id'])
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f'{now():%Y%m%d_%H%M%S}_{len(photos) + 1}.png'
+            f.write_bytes(png)
+            photos.append(str(f.relative_to(p1.DATA_DIR)))
+            new_pngs.append(png)
+        except Exception as e:
+            log('保存照片失败：', e)
+
+    prev = case['manager_reply'] or ''
+    reply_all = (prev + '\n' + body).strip() if body else prev
+    first_submit = case['status'] in OPEN and bool(body or photos)
+    status = '已提交' if (body or photos) else case['status']
+    con.execute('UPDATE cases SET manager_reply=?, reply_photos=?, status=?, submitted_at=COALESCE(?, submitted_at) '
+                'WHERE case_id=?', (reply_all, json.dumps(photos, ensure_ascii=False), status,
+                                     ts() if first_submit else None, case['case_id']))
+    con.commit()
+    event(con, case['case_id'], '店长回复', f'{sender_nick}({mobile[-4:] if mobile else "?"})',
+          body + (f'［照片 {len(new_pngs)} 张］' if new_pngs else ''))
+    kv_set(con, f'ctx:{sender_uid}', f'{case["case_id"]}|{time.time()}')
+    p1.export_ledger(con)
+
+    # 转监督群
+    late = now() > parse_dt(case['deadline'])
+    tag = '（逾期提交）' if late and first_submit else ''
+    if body or new_pngs:
+        title = f'#{case["case_id"]} 店长已回复'
+        msg = (f'### #{case["case_id"]} 店长已回复{tag}\n\n' + case_brief(con, case)
+               + (f'\n\n**店长回复**（{sender_nick}）：{body}' if body else f'\n\n**店长补充照片**（{sender_nick}）')
+               + (f'\n\n照片 {len(new_pngs)} 张，见下方' if new_pngs else '')
+               + f'\n\n> 验收：@大树口碑助手 #{case["case_id"]} 通过 / #{case["case_id"]} 退回 原因')
+        to_supervision(title, msg, new_pngs)
+
+    tip = '可以继续发照片，会归到这一条。' if body and not new_pngs else ''
+    return (f'已收到 #{case["case_id"]}' + (f'（照片 {len(new_pngs)} 张）' if new_pngs else '')
+            + '，品牌部会抽查验收。' + tip)
+
+
+def handle_group(con, mobile, nick, conv_id, text):
+    is_rev = mobile in reviewers() or mobile in admins()
+    if text in ('帮助', '?', '？', 'help'):
+        return HELP_REVIEWER
+    if text.startswith('绑定监督群'):
+        if not is_rev:
+            return '只有品牌部或管理员可以绑定监督群'
+        kv_set(con, 'supervision_conv', conv_id)
+        return '已把本群设为监督群：店长回复、每日汇总、逾期提醒都会发到这里。发“帮助”查看验收指令。'
+    bound = kv_get(con, 'supervision_conv') or ENV.get('SUPERVISION_CONVERSATION_ID', '')
+    if conv_id != bound:
+        return None                                   # 其他群里不处理
+    if not is_rev:
+        return '只有品牌部可以验收，如需开通请联系管理员'
+    if text.startswith('待验收'):
+        rows = con.execute("SELECT * FROM cases WHERE status='已提交' ORDER BY submitted_at").fetchall()
+        if not rows:
+            return '目前没有待验收的。'
+        return f'**待验收 {len(rows)} 条**\n\n' + '\n\n'.join(
+            f"- #{r['case_id']} {store_label(con, r)} · {r['category']} · 提交 {r['submitted_at'][5:16].replace('T', ' ')}"
+            for r in rows[:20])
+    m = re.match(r'#\s*(\d+)\s*(通过|合格|退回|不合格)?\s*(.*)$', text, re.S)
+    if not m:
+        return HELP_REVIEWER
+    case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(m.group(1)),)).fetchone()
+    if not case:
+        return f'没有找到 #{m.group(1)}'
+    action, note = m.group(2), (m.group(3) or '').strip()
+    if not action:
+        return detail(con, case)
+    if action in ('通过', '合格') and case['status'] == '已验收':
+        return f'#{case["case_id"]} 已经验收过了'
+    if case['status'] in OPEN:
+        return f'#{case["case_id"]} 店长还没有提交执行情况（当前：{case["status"]}），暂不能验收'
+    info = roster_info(case['store'])
+    label = store_label(con, case)
+    if action in ('通过', '合格'):
+        con.execute("UPDATE cases SET status='已验收', reviewer=?, reviewed_at=?, review_note=? WHERE case_id=?",
+                    (nick, ts(), note, case['case_id']))
+        con.commit()
+        event(con, case['case_id'], '验收通过', nick, note)
+        notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 验收通过',
+                      f'### #{case["case_id"]} 验收通过 ✅\n\n{label} · {case["category"]}'
+                      + (f'\n\n品牌部意见：{note}' if note else ''), f'{label}店长 {info.get("manager", "")}')
+        p1.export_ledger(con)
+        return f'#{case["case_id"]} 已验收通过，已通知店长。'
+    # 退回
+    if not note:
+        return f'请写上退回原因，例如“#{case["case_id"]} 退回 没有拍整改后的照片”'
+    n = (case['returned_count'] or 0) + 1
+    ddl = now() + dt.timedelta(hours=24)
+    con.execute("UPDATE cases SET status='已退回', returned_count=?, deadline=?, reminded=0, escalation_level=0, "
+                "reviewer=?, reviewed_at=?, review_note=? WHERE case_id=?",
+                (n, ddl.isoformat(timespec='minutes'), nick, ts(), note, case['case_id']))
+    con.commit()
+    event(con, case['case_id'], '退回', nick, note)
+    notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 被退回',
+                  f'### #{case["case_id"]} 被退回，请重新整改 ↩️\n\n{label} · {case["category"]}\n\n'
+                  f'**退回原因**：{note}\n\n**新的截止时间**：{p1.fmt_dt(ddl)}\n\n'
+                  f'处理完后直接回复：#{case["case_id"]} + 执行情况，可附照片', f'{label}店长 {info.get("manager", "")}')
+    extra = ''
+    if n >= 2:
+        notify_person('区域总', info.get('area_head_mobile'), f'#{case["case_id"]} 已退回 {n} 次',
+                      f'### #{case["case_id"]} 已被退回 {n} 次\n\n' + case_brief(con, case) + f'\n\n**本次退回原因**：{note}',
+                      f'区域总 {info.get("area_head", "")}')
+        extra = f'这是第 {n} 次退回，已通知区域总。'
+    p1.export_ledger(con)
+    return f'#{case["case_id"]} 已退回，已通知店长，新的截止时间 {p1.fmt_dt(ddl)}。{extra}'
+
+
+def detail(con, c):
+    evs = con.execute('SELECT * FROM events WHERE case_id=? ORDER BY id', (c['case_id'],)).fetchall()
+    lines = [f'### #{c["case_id"]} {c["status"]}', case_brief(con, c),
+             f'截止 {p1.fmt_dt(parse_dt(c["deadline"]))}　退回 {c["returned_count"] or 0} 次　逾期 {c["overdue_count"] or 0} 次']
+    if c['manager_reply']:
+        lines.append(f'**店长回复**：{c["manager_reply"]}')
+    if evs:
+        lines.append('**记录**\n\n' + '\n\n'.join(f'- {e["ts"][5:16].replace("T", " ")} {e["type"]} {e["actor"]} {e["content"] or ""}'
+                                               for e in evs[-8:]))
+    return '\n\n'.join(lines)
+
+
+# ---------------- 逾期检查 ----------------
+def quiet_now():
+    h = now().hour
+    a, b = QUIET
+    return (h >= a or h < b) if a > b else (a <= h < b)
+
+
+def tick(force=False):
+    if quiet_now() and not force:
+        return 0
+    con = con_()
+    rows = con.execute("SELECT * FROM cases WHERE status IN ('待处理','已退回') AND sent_at IS NOT NULL "
+                       "AND deadline IS NOT NULL").fetchall()
+    n = 0
+    over_72 = []
+    for c in rows:
+        ddl = parse_dt(c['deadline'])
+        hours = (now() - ddl).total_seconds() / 3600
+        info = roster_info(c['store'])
+        label = store_label(con, c)
+        mgr = f'{label}店长 {info.get("manager", "")}'
+        lvl = c['escalation_level'] or 0
+        if hours < 0:
+            if -hours <= REMIND_BEFORE_H and not c['reminded']:
+                notify_person('店长', info.get('manager_mobile'), f'#{c["case_id"]} 快到截止时间',
+                              f'### ⏰ #{c["case_id"]} 还有不到 {REMIND_BEFORE_H:g} 小时截止\n\n' + case_brief(con, c)
+                              + f'\n\n截止 {p1.fmt_dt(ddl)}，处理完直接回复：#{c["case_id"]} + 执行情况', mgr)
+                con.execute('UPDATE cases SET reminded=1 WHERE case_id=?', (c['case_id'],))
+                event(con, c['case_id'], '截止前提醒', '系统')
+                n += 1
+            continue
+        steps = [(0, 1, '店长', info.get('manager_mobile'), mgr),
+                 (ESC_H[0], 2, '区域经理', info.get('area_mgr_mobile'), f'区域经理 {info.get("area_mgr", "")}'),
+                 (ESC_H[1], 3, '区域总', info.get('area_head_mobile'), f'区域总 {info.get("area_head", "")}')]
+        for h_need, level, role, mob, who in steps:
+            if hours >= h_need and lvl < level:
+                head = (f'### ⚠ #{c["case_id"]} 已逾期' if level == 1
+                        else f'### ⚠ #{c["case_id"]} 逾期超过 {h_need:g} 小时，请督促')
+                notify_person(role, mob, f'#{c["case_id"]} 逾期',
+                              head + '\n\n' + case_brief(con, c) + f'\n\n截止 {p1.fmt_dt(ddl)}（{mgr}）', who)
+                con.execute('UPDATE cases SET escalation_level=?, overdue_count=overdue_count+? WHERE case_id=?',
+                            (level, 1 if level == 1 else 0, c['case_id']))
+                event(con, c['case_id'], f'逾期升级到{role}', '系统', f'逾期 {hours:.0f} 小时')
+                lvl = level
+                n += 1
+        if hours >= ESC_H[2] and lvl < 4:
+            over_72.append((c, hours))
+            con.execute('UPDATE cases SET escalation_level=4 WHERE case_id=?', (c['case_id'],))
+            event(con, c['case_id'], '逾期报老板', '系统', f'逾期 {hours:.0f} 小时')
+        con.commit()
+    if over_72:
+        to_supervision('超期未办', f'### ⚠ 逾期超过 {ESC_H[2]:g} 小时仍未处理（{len(over_72)} 条）\n\n' + '\n\n'.join(
+            f'- #{c["case_id"]} {store_label(con, c)} · {c["category"]} · 逾期 {h:.0f} 小时' for c, h in over_72))
+        n += 1
+    if n:
+        p1.export_ledger(con)
+    return n
+
+
+def exec_section(con):
+    """每日汇总里的“执行情况”段落。"""
+    cnt = dict(con.execute("SELECT status, COUNT(*) FROM cases WHERE status != ? AND sent_at IS NOT NULL "
+                           "GROUP BY status", (p1.NO_ACTION,)).fetchall())
+    overdue = con.execute("SELECT * FROM cases WHERE status IN ('待处理','已退回') AND sent_at IS NOT NULL "
+                          "AND deadline < ? ORDER BY deadline", (now().isoformat(timespec='minutes'),)).fetchall()
+    lines = ['**执行情况（截至现在，全部已派发的）**',
+             f'待处理{cnt.get("待处理", 0)}条，已提交待验收{cnt.get("已提交", 0)}条，'
+             f'已验收{cnt.get("已验收", 0)}条，已退回待重做{cnt.get("已退回", 0)}条，逾期未办{len(overdue)}条']
+    if overdue:
+        lines.append('逾期未办：' + '；'.join(f'#{c["case_id"]} {store_label(con, c)}' for c in overdue[:10])
+                     + ('……' if len(overdue) > 10 else ''))
+    return '\n\n'.join(lines)
+
+
+# ---------------- 常驻服务 ----------------
+def listen():
+    import asyncio  # noqa: F401
+    import dingtalk_stream
+    from dingtalk_stream import AckMessage
+
+    class Handler(dingtalk_stream.ChatbotHandler):
+        async def process(self, callback):
+            try:
+                msg = dingtalk_stream.ChatbotMessage.from_dict(callback.data)
+                texts = msg.get_text_list() or []
+                codes = msg.get_image_list() or []
+                reply = handle_message(msg.sender_staff_id, msg.sender_nick or '', str(msg.conversation_type),
+                                       msg.conversation_id, texts,
+                                       image_loader=lambda i: DT.download_file(codes[i]), n_images=len(codes))
+                log(f'收到 {msg.sender_nick}（{"群" if str(msg.conversation_type) == "2" else "私聊"}）：'
+                    f'{" ".join(texts)[:60]} 图片{len(codes)}')
+                if reply:
+                    self.reply_markdown('大树口碑助手', reply, msg)
+            except Exception as e:
+                log('处理消息出错：', e)
+                try:
+                    self.reply_text('处理出错了，请稍后再试或联系管理员', msg)
+                except Exception:
+                    pass
+            return AckMessage.STATUS_OK, 'OK'
+
+    def ticker():
+        while True:
+            try:
+                n = tick()
+                if n:
+                    log(f'逾期检查：发出 {n} 条提醒')
+            except Exception as e:
+                log('逾期检查出错：', e)
+            time.sleep(600)
+
+    threading.Thread(target=ticker, daemon=True).start()
+    cred = dingtalk_stream.Credential(DT.app_key, DT.app_secret)
+    client = dingtalk_stream.DingTalkStreamClient(cred)
+    client.register_callback_handler(dingtalk_stream.ChatbotMessage.TOPIC, Handler())
+    log(f'执行追踪已启动（{"正式" if p1.MODE == "live" else "测试"}模式），等待钉钉消息…')
+    client.start_forever()
+
+
+# ---------------- 命令行 ----------------
+def cli(argv):
+    if not argv or argv[0] in ('-h', '--help', '帮助'):
+        print(__doc__)
+        return
+    cmd = argv[0]
+    con = con_()
+    if cmd == 'listen':
+        return listen()
+    if cmd == 'tick':
+        print(f'发出 {tick(force=True)} 条提醒')
+    elif cmd == '状态':
+        c = con.execute('SELECT * FROM cases WHERE case_id=?', (int(argv[1].lstrip('#')),)).fetchone()
+        print(detail(con, c) if c else '没有这个编号')
+    elif cmd == '待验收':
+        for r in con.execute("SELECT * FROM cases WHERE status='已提交' ORDER BY submitted_at"):
+            print(f"#{r['case_id']} {store_label(con, r)} {r['category']} 提交 {r['submitted_at']}")
+    elif cmd == '模拟回复':
+        uid = DT.userid(admins()[0])
+        print(handle_message(uid, '测试店长', '1', 'private', [f'#{argv[1].lstrip("#")} ' + ' '.join(argv[2:])]))
+    elif cmd == '模拟逾期':
+        cid, h = int(argv[1].lstrip('#')), float(argv[2] if len(argv) > 2 else 1)
+        con.execute('UPDATE cases SET deadline=? WHERE case_id=?',
+                    ((now() - dt.timedelta(hours=h)).isoformat(timespec='minutes'), cid))
+        con.commit()
+        print(f'#{cid} 截止时间已改到 {h:g} 小时前；发出 {tick(force=True)} 条提醒')
+    else:
+        print(__doc__)
+
+
+if __name__ == '__main__':
+    cli(sys.argv[1:])

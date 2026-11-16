@@ -79,6 +79,12 @@ SYSTEM_PROMPT = """你是连锁餐饮品牌“大树餐厅”的门店运营督�
 2. 4 星及以上的评价：如果指出了具体问题（如“炒饭偏咸”“等了很久”），按问题类型处理，严重程度为“低”；如果没有任何负面点，类型填“无需处理”。
 3. 类型只能从下面选一个作为主类型，所有涉及的类型都放进“所有类型”：
    食品安全、疑似恶意或违规、卫生与环境、出品、服务、情绪发泄或无具体内容、价格与团购、设施、上菜与排队、无需处理
+   各类边界：
+   - 出品：口味（咸、淡、甜、腻、腥）、份量少、肉少、温度不对、食材不新鲜、做法或摆盘问题。“量少”“分量不足”一律归出品，不归价格与团购
+   - 价格与团购：只用于觉得贵或不值、标价与实收不符、团购券不能用或核销问题、收费不透明
+   - 上菜与排队：等位久、上菜慢、上错菜漏菜；服务：态度、响应、专业度
+   - 卫生与环境：餐具、桌面、地面、洗手间、异味、虫鼠（菜里吃出虫或异物归食品安全）
+   - 设施：座椅、空调、灯光、桌子大小、停车等硬件
 4. 疑似恶意或违规：人身攻击或辱骂员工、自称没来过、内容与本店不符（提到本店没有的菜或服务）、疑似同行或刷评、广告引流。此时“需要申诉”为 true，并写明申诉理由（对应平台规则：不实内容、恶意攻击、与消费无关等）。疑似恶意的评价同样要给出回复话术，语气平和、只陈述事实、不争辩。
 5. 食品安全（异物、吃坏肚子、食材变质）、员工冲突、人身安全：严重程度“高”，“需上报”为 true。
 6. 整改方法 2–3 条（4 星及以上最多 2 条），每条不超过 40 个字，写清楚谁做、什么时候、查什么或改什么、怎么证明。角色用：店长、厨师长、前厅主管、服务员。禁止“加强管理”“提高意识”这类空话。
@@ -111,7 +117,17 @@ def db_connect():
       deadline TEXT, status TEXT, assignee TEXT, mode TEXT, sent_at TEXT, sent_to TEXT,
       returned_count INTEGER DEFAULT 0, overdue_count INTEGER DEFAULT 0, appeal_status TEXT,
       ai_model TEXT, ai_raw TEXT, created_at TEXT);
+    CREATE TABLE IF NOT EXISTS events(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER, ts TEXT, type TEXT, actor TEXT, content TEXT);
+    CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
     """)
+    have = {r[1] for r in con.execute('PRAGMA table_info(cases)')}
+    for col, typ in [('submitted_at', 'TEXT'), ('manager_reply', 'TEXT'), ('reply_photos', 'TEXT'),
+                     ('reviewer', 'TEXT'), ('reviewed_at', 'TEXT'), ('review_note', 'TEXT'),
+                     ('escalation_level', 'INTEGER DEFAULT 0'), ('reminded', 'INTEGER DEFAULT 0')]:
+        if col not in have:
+            con.execute(f'ALTER TABLE cases ADD COLUMN {col} {typ}')
+    con.commit()
     return con
 
 
@@ -270,8 +286,9 @@ def build_message(case, review, roster):
     sev_tag = {'高': '🔴 高', '中': '🟠 中', '低': '🟢 低'}[case['severity']]
     lines = [f"### 【差评待处理】{name} · {case['category']}"]
     if MODE != 'live':
-        lines.append(f"> 测试模式：正式上线后会 @ {who}" if who
-                     else "> 测试模式：这家门店还不在人员名单里，补充后正式上线才能 @ 店长")
+        verb = '会 @' if CHANNEL == 'group' else '私聊发给'
+        lines.append(f"> 测试模式：正式上线后{verb} {who}" if who
+                     else f"> 测试模式：这家门店还不在人员名单里，补充后正式上线才能发给店长")
     elif not (info or {}).get('manager_mobile'):
         lines.append("> ⚠ 这家门店不在人员名单里（或没有店长手机号），没能通知到店长，请补充名单"
                      + ("，先 @ 管理员" if CHANNEL == 'group' else "，先发给你"))
@@ -290,6 +307,8 @@ def build_message(case, review, roster):
         lines.append(f"**建议回复顾客**：{case['reply']}")
     if case['escalate']:
         lines.append('**已同时上报区域经理、区域总**')
+    if CHANNEL != 'group':
+        lines.append(f"**处理完后，直接在这里回复**：#{case['case_id']} + 执行情况和结果，可以附照片")
     lines.append(f"编号 #{case['case_id']}")
     return f"{name}·{case['category']}", '\n\n'.join(lines), info
 
@@ -341,6 +360,8 @@ LEDGER_COLS = [('case_id', '编号'), ('city', '城市'), ('store', '门店'), (
                ('summary', '问题摘要'), ('actions', '整改方法'), ('evidence', '需回传'),
                ('deadline', '截止时间'), ('status', '状态'), ('assignee', '负责人'),
                ('appeal', '需申诉'), ('appeal_status', '申诉状态'), ('escalate', '已上报'),
+               ('submitted_at', '店长提交时间'), ('manager_reply', '店长回复'), ('reply_photos', '照片数'),
+               ('reviewer', '验收人'), ('reviewed_at', '验收时间'), ('review_note', '验收意见'),
                ('returned_count', '退回次数'), ('overdue_count', '逾期次数'),
                ('mode', '发送模式'), ('sent_at', '发送时间'), ('content', '评价原文')]
 
@@ -360,6 +381,8 @@ def export_ledger(con):
                     v = '\n'.join(f'{i}. {a}' for i, a in enumerate(json.loads(v or '[]'), 1))
                 elif k in ('appeal', 'escalate'):
                     v = '是' if v else '否'
+                elif k == 'reply_photos':
+                    v = len(json.loads(v or '[]'))
                 elif k == 'mode':
                     v = '测试' if v == 'test' else '正式'
                 elif k == 'city':
@@ -550,7 +573,14 @@ def main():
             txt += f"\n\n⚠ 缺少评价文件：{'、'.join(stats['missing_days'])}"
         if MODE != 'live':
             txt += ('\n\n> 测试模式：没有 @ 店长' if CHANNEL == 'group'
-                    else '\n\n> 测试模式：以上消息只发给了你，没有发给店长')
+                    else '\n\n> 测试模式：差评消息只私聊发给了管理员，没有发给店长')
+        try:
+            import tracker
+            txt += '\n\n' + tracker.exec_section(con)
+            if tracker.supervise_send('中差评处理汇总', txt):
+                return
+        except Exception as e:
+            log('执行情况统计或发监督群失败：', e)
         if CHANNEL == 'group':
             try:
                 group_send('中差评处理汇总', txt)
