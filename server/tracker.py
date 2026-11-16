@@ -41,7 +41,7 @@ REMIND_BEFORE_H = float(ENV.get('REMIND_BEFORE_HOURS') or 2)
 ESC_H = [float(x) for x in (ENV.get('ESCALATE_HOURS') or '24,48,72').split(',')]
 QUIET = tuple(int(x) for x in (ENV.get('QUIET_HOURS') or '22,8').split(','))   # 22 点到 8 点不发提醒
 REVIEWER_MOBILES = [m.strip() for m in (ENV.get('DINGTALK_REVIEWER_MOBILES') or '').split(',') if m.strip()]
-FORWARD_WAIT = float(ENV.get('FORWARD_WAIT_SECONDS') or 60)   # 店长停止发送多少秒后合并转发
+FORWARD_WAIT = float(ENV.get('FORWARD_WAIT_SECONDS') or 300)   # 店长停止发送多少秒后合并转发
 OPEN = ('待处理', '已退回')
 
 
