@@ -41,6 +41,7 @@ REMIND_BEFORE_H = float(ENV.get('REMIND_BEFORE_HOURS') or 2)
 ESC_H = [float(x) for x in (ENV.get('ESCALATE_HOURS') or '24,48,72').split(',')]
 QUIET = tuple(int(x) for x in (ENV.get('QUIET_HOURS') or '22,8').split(','))   # 22 点到 8 点不发提醒
 REVIEWER_MOBILES = [m.strip() for m in (ENV.get('DINGTALK_REVIEWER_MOBILES') or '').split(',') if m.strip()]
+FORWARD_WAIT = float(ENV.get('FORWARD_WAIT_SECONDS') or 60)   # 店长停止发送多少秒后合并转发
 OPEN = ('待处理', '已退回')
 
 
@@ -274,20 +275,62 @@ def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loa
     kv_set(con, f'ctx:{sender_uid}', f'{case["case_id"]}|{time.time()}')
     p1.export_ledger(con)
 
-    # 转监督群
+    # 转监督群：先攒着，店长停止发送 FORWARD_WAIT 秒后合并成一条再转（文字 + 全部照片）
     late = now() > parse_dt(case['deadline'])
-    tag = '（逾期提交）' if late and first_submit else ''
     if body or new_pngs:
-        title = f'#{case["case_id"]} 店长已回复'
-        msg = (f'### #{case["case_id"]} 店长已回复{tag}\n\n' + case_brief(con, case)
-               + (f'\n\n**店长回复**（{sender_nick}）：{body}' if body else f'\n\n**店长补充照片**（{sender_nick}）')
-               + (f'\n\n照片 {len(new_pngs)} 张，见下方' if new_pngs else '')
-               + f'\n\n> 验收：@大树口碑助手 #{case["case_id"]} 通过 / #{case["case_id"]} 退回 原因')
-        to_supervision(title, msg, new_pngs)
+        queue_forward(con, case['case_id'], sender_nick, body, photos[len(photos) - len(new_pngs):],
+                      late and first_submit)
 
     tip = '可以继续发照片，会归到这一条。' if body and not new_pngs else ''
     return (f'已收到 #{case["case_id"]}' + (f'（照片 {len(new_pngs)} 张）' if new_pngs else '')
-            + '，品牌部会抽查验收。' + tip)
+            + '，稍后会合并转给品牌部验收。' + tip)
+
+
+_fwd_lock = threading.Lock()
+
+
+def queue_forward(con, case_id, nick, body, photo_paths, late):
+    with _fwd_lock:
+        d = json.loads(kv_get(con, f'fwd:{case_id}') or '{"bodies": [], "photos": [], "late": false}')
+        if body:
+            d['bodies'].append(body)
+        d['photos'] += photo_paths
+        d['late'] = d['late'] or bool(late)
+        d['nick'], d['ts'] = nick, time.time()
+        kv_set(con, f'fwd:{case_id}', json.dumps(d, ensure_ascii=False))
+
+
+def flush_forwards(force=False):
+    """把攒够时间的店长回复合并成一条转到监督群。返回转发的条数。"""
+    con = con_()
+    n = 0
+    with _fwd_lock:
+        rows = con.execute("SELECT key, value FROM kv WHERE key LIKE 'fwd:%'").fetchall()
+        for key, val in rows:
+            d = json.loads(val)
+            if not force and time.time() - d['ts'] < FORWARD_WAIT:
+                continue
+            con.execute('DELETE FROM kv WHERE key=?', (key,))
+            con.commit()
+            cid = int(key.split(':')[1])
+            case = con.execute('SELECT * FROM cases WHERE case_id=?', (cid,)).fetchone()
+            if not case:
+                continue
+            pngs = []
+            for ph in d['photos']:
+                try:
+                    pngs.append((p1.DATA_DIR / ph).read_bytes())
+                except Exception as e:
+                    log('读取照片失败：', e)
+            body = '；'.join(d['bodies'])
+            tag = '（逾期提交）' if d.get('late') else ''
+            msg = (f'### #{cid} 店长已回复{tag}\n\n' + case_brief(con, case)
+                   + (f'\n\n**店长回复**（{d["nick"]}）：{body}' if body else f'\n\n**店长补充照片**（{d["nick"]}）')
+                   + (f'\n\n照片 {len(pngs)} 张，见下方' if pngs else '')
+                   + f'\n\n> 验收：@大树口碑助手 #{cid} 通过 / #{cid} 退回 原因')
+            to_supervision(f'#{cid} 店长已回复', msg, pngs)
+            n += 1
+    return n
 
 
 def handle_group(con, mobile, nick, conv_id, text):
@@ -318,6 +361,7 @@ def handle_group(con, mobile, nick, conv_id, text):
     if not case:
         return f'没有找到 #{m.group(1)}'
     action, note = m.group(2), (m.group(3) or '').strip()
+    flush_forwards(force=True)
     if not action:
         return detail(con, case)
     if action in ('通过', '合格') and case['status'] == '已验收':
@@ -483,7 +527,16 @@ def listen():
                 log('逾期检查出错：', e)
             time.sleep(600)
 
+    def forwarder():
+        while True:
+            try:
+                flush_forwards()
+            except Exception as e:
+                log('转发监督群出错：', e)
+            time.sleep(5)
+
     threading.Thread(target=ticker, daemon=True).start()
+    threading.Thread(target=forwarder, daemon=True).start()
     cred = dingtalk_stream.Credential(DT.app_key, DT.app_secret)
     client = dingtalk_stream.DingTalkStreamClient(cred)
     client.register_callback_handler(dingtalk_stream.ChatbotMessage.TOPIC, Handler())
@@ -511,6 +564,7 @@ def cli(argv):
     elif cmd == '模拟回复':
         uid = DT.userid(admins()[0])
         print(handle_message(uid, '测试店长', '1', 'private', [f'#{argv[1].lstrip("#")} ' + ' '.join(argv[2:])]))
+        flush_forwards(force=True)
     elif cmd == '模拟逾期':
         cid, h = int(argv[1].lstrip('#')), float(argv[2] if len(argv) > 2 else 1)
         con.execute('UPDATE cases SET deadline=? WHERE case_id=?',

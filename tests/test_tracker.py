@@ -33,6 +33,8 @@ for c in cmds:
         _, uid, nick, ctype, conv, texts, nimg = c
         say(c[-1] if False else ' '.join(texts) or f'[图片{nimg}]',
             t.handle_message(uid, nick, ctype, conv, texts, image_loader=lambda i: t.DT.download_file(f'img{i}'), n_images=nimg))
+    elif c[0] == 'flush':
+        t.flush_forwards(force=True)
     elif c[0] == 'tick':
         say('tick', t.tick(force=True))
     elif c[0] == 'overdue':
@@ -114,17 +116,18 @@ def main():
                   ['msg', A, '李店长', '1', 'p', [], 2],
                   ['msg', A, '李店长', '1', 'p', ['已处理好了'], 0],
                   ['msg', A, '李店长', '1', 'p', ['#999 好了'], 0],
-                  ['case', 1])
+                  ['flush'], ['case', 1])
         check('已把本群设为监督群' in r[0][1], '绑定监督群')
         check(r[1][1].startswith('已收到 #1'), '店长回复 #1 已收到')
         check('照片 2 张' in r[2][1], '随后发的 2 张照片自动归到 #1')
         check('请在开头写上编号' in r[3][1], '多条待办时，没写编号会提示')
         check('没有找到编号 #999' in r[4][1], '编号不存在会提示')
-        c1 = r[5][1]
+        c1 = r[-1][1]
         check(c1['status'] == '已提交' and len(json.loads(c1['reply_photos'])) == 2, '#1 状态已提交，照片已保存')
         check(all((tmp / 'data' / ph).exists() for ph in json.loads(c1['reply_photos'])), '照片文件存在服务器上')
         g = mock_state().get('group_msgs', [])
-        check(any(m['conv'] == 'CONV1' and '#1 店长已回复' in (m['text'] or '') for m in g), '店长回复已转到监督群')
+        check(sum(1 for m in g if m['conv'] == 'CONV1' and '#1 店长已回复' in (m['text'] or '')) == 1,
+              '文字 + 照片合并成一条转到监督群')
         check(sum(1 for m in g if m['key'] == 'sampleImageMsg') == 2, '2 张照片转到监督群')
 
         print('== 3. 品牌部验收')
