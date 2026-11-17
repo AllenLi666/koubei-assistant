@@ -1,5 +1,5 @@
 """模拟 经营宝(评价页+接口) / epassport 扫码登录 / 钉钉机器人 / Nginx 二维码静态目录"""
-import base64, hashlib, hmac, json, os, sys, threading, time, urllib.parse, urllib.request
+import base64, hashlib, hmac, json, os, re, sys, threading, time, urllib.parse, urllib.request
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 PORT = int(sys.argv[1]); QR_DIR = sys.argv[2]; SECRET = 'SECtest123'
@@ -77,7 +77,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({'data': {'data': {'total': len(allr), 'feedbacks': page}}}), 'application/json')
         if u.path == '/compatible-mode/v1/chat/completions':
             assert self.headers.get('Authorization') == 'Bearer sk-test'
-            b = json.loads(body); rv = json.loads(b['messages'][1]['content'])
+            b = json.loads(body); rv = json.JSONDecoder().raw_decode(b['messages'][1]['content'])[0]
             if isinstance(rv, list):   # 历史批量分类
                 kw = [('咸','B1'),('甜','B2'),('油','B3'),('份量','B9'),('量少','B9'),('凉','B10'),('慢','C1'),('态度','D1'),('贵','G1'),('头发','A1'),('脏','E2')]
                 res = []
@@ -94,6 +94,13 @@ class H(BaseHTTPRequestHandler):
             elif star >= 4: out = {"类型":"无需处理","所有类型":[],"严重程度":"低","问题摘要":"","整改方法":[],"回复话术":"","需要申诉":False,"申诉理由":"","需上报":False}
             elif '餐具' in c: out = {"类型":"卫生与环境","所有类型":["卫生与环境","服务","上菜与排队"],"严重程度":"中","问题摘要":"餐具脏、服务慢","整改方法":["晚市前抽查20套餐具","班前会强调1分钟响应"],"回复话术":"抱歉……","需要申诉":False,"申诉理由":"","需上报":False}
             else: out = {"类型":"无需处理","所有类型":[],"严重程度":"中","问题摘要":"只打了低分","整改方法":["店长当天回复顾客","自查当天出品"],"回复话术":"您好……","需要申诉":False,"申诉理由":"","需上报":False}
+            if '企业标准' in b['messages'][1]['content'] and out.get('整改方法'):   # 带知识库：引用条目编号
+                import re as _re; ids = _re.findall(r'\[(K\d{3})\]', b['messages'][1]['content'])
+                acts = list(out['整改方法'])
+                acts[0] = acts[0] + f'［{ids[0]}］'
+                if len(acts) > 1: acts[1] = acts[1] + '［待补充标准］'
+                out = {**out, '整改方法': acts}
+                STATE['kb_prompts'] = STATE.get('kb_prompts', 0) + 1
             text = ('好的，结果如下：' if '餐具' in c else '') + json.dumps(out, ensure_ascii=False)
             return self.send(200, json.dumps({'choices':[{'message':{'content': text}}]}), 'application/json')
         if u.path == '/v1.0/oauth2/accessToken':

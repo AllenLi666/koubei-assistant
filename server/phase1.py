@@ -37,6 +37,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review_bot as rb  # noqa: E402  复用配置、钉钉、日期解析、日志
+import kb as kbmod  # noqa: E402
 
 ENV = rb.ENV
 log = rb.log
@@ -49,6 +50,19 @@ LEDGER_CSV = DATA_DIR / '执行台账.csv'
 MODE = (ENV.get('DISPATCH_MODE') or 'test').strip().lower()
 ROSTER_PATH = Path(ENV.get('STORE_ROSTER') or BASE / 'config' / '门店人员名单.xlsx')
 AI_KEY = ENV.get('DASHSCOPE_API_KEY', '')
+KB_PATH = Path(ENV.get('KNOWLEDGE_BASE') or BASE / 'config' / '知识库.xlsx')
+KB_ON = (ENV.get('KB_ENABLED') or '1').strip() != '0'
+_KB = {}
+
+
+def get_kb():
+    """读知识库（文件改了自动重读）；没有文件或已关闭返回 None。"""
+    if not KB_ON or not KB_PATH.exists():
+        return None
+    m = KB_PATH.stat().st_mtime
+    if _KB.get('mtime') != m:
+        _KB['kb'], _KB['mtime'] = kbmod.KB.load(KB_PATH), m
+    return _KB['kb']
 AI_MODEL = ENV.get('AI_MODEL') or 'qwen-plus'
 AI_BASE = (os.environ.get('DASHSCOPE_BASE_URL') or ENV.get('DASHSCOPE_BASE_URL')
            or 'https://dashscope.aliyuncs.com/compatible-mode/v1').rstrip('/')
@@ -72,7 +86,7 @@ CATEGORIES = {
 }
 NO_ACTION = '无需处理'
 
-SYSTEM_PROMPT = """你是连锁餐饮品牌“大树餐厅”的门店运营督导，负责把顾客在大众点评和美团上的中差评，转成店长当天就能执行的整改动作。
+SYSTEM_PROMPT_TPL = """你是连锁餐饮品牌“大树餐厅”的门店运营督导，负责把顾客在大众点评和美团上的中差评，转成店长当天就能执行的整改动作。
 
 规则：
 1. 3.5 星及以下的评价必须处理，绝不能判为“无需处理”。即使只是情绪发泄、没有具体内容，也会拉低门店星级，要归为“情绪发泄或无具体内容”。
@@ -91,11 +105,15 @@ SYSTEM_PROMPT = """你是连锁餐饮品牌“大树餐厅”的门店运营督�
 7. 不编造门店没有给出的东西：不写具体的克重、温度、时长、尺寸、分数、时间段等数字标准（需要时写“按门店出品标准核对”“按门店现行流程”）；不编造制度、表格、SOP 的名称；不写采购、维修已经安排好；不假设平台有某个功能。
 8. 不替门店对顾客做承诺：整改方法和回复话术里都不出现赠送、折扣、优惠、免单、补偿。
 9. 回复话术 60–100 字：真诚、不辩解、点到顾客提到的具体问题、说明已经在改、欢迎再来；不出现顾客隐私。
-10. 只输出一个 JSON 对象，不要输出其他文字。
+10. 只输出一个 JSON 对象，不要输出其他文字。{kb_rules}
 
 JSON 格式：
 {"类型": "...", "所有类型": ["..."], "严重程度": "高/中/低", "问题摘要": "一句话，30 字以内",
  "整改方法": ["...", "..."], "回复话术": "...", "需要申诉": false, "申诉理由": "", "需上报": false}"""
+KB_RULES = """
+11. 用户消息后面附有【大树餐厅企业标准】时：整改方法必须优先按这些标准写，每条末尾用全角方括号注明依据的编号，如“……［K023］”；可以直接引用标准里写明的数字、时限和话术（这时不受第 7 条限制），但不能编造标准里没有的数字；每条不超过 60 个字。
+12. 企业标准里找不到对应内容的整改方法，可以写通用做法，末尾标“［待补充标准］”。负责人优先用标准里写的岗位。"""
+SYSTEM_PROMPT = SYSTEM_PROMPT_TPL.replace('{kb_rules}', '')
 
 
 # ---------------- 数据库 ----------------
@@ -124,7 +142,8 @@ def db_connect():
     have = {r[1] for r in con.execute('PRAGMA table_info(cases)')}
     for col, typ in [('submitted_at', 'TEXT'), ('manager_reply', 'TEXT'), ('reply_photos', 'TEXT'),
                      ('reviewer', 'TEXT'), ('reviewed_at', 'TEXT'), ('review_note', 'TEXT'),
-                     ('escalation_level', 'INTEGER DEFAULT 0'), ('reminded', 'INTEGER DEFAULT 0')]:
+                     ('escalation_level', 'INTEGER DEFAULT 0'), ('reminded', 'INTEGER DEFAULT 0'),
+                     ('kb_refs', 'TEXT'), ('kb_gaps', 'INTEGER DEFAULT 0')]:
         if col not in have:
             con.execute(f'ALTER TABLE cases ADD COLUMN {col} {typ}')
     con.commit()
@@ -184,14 +203,22 @@ def load_roster():
 
 
 # ---------------- AI ----------------
-def ai_classify(review):
+def ai_classify(review, use_kb=True):
     if not AI_KEY:
         raise RuntimeError('.env 里没有配置 DASHSCOPE_API_KEY（阿里云百炼 API Key）')
     user = {k: review.get(k) for k in ('平台', '门店', '星级', '口味', '环境', '服务', '性价比',
                                        '来源', '团购', '已回复', '评价内容')}
+    user_text = json.dumps(user, ensure_ascii=False)
+    system = SYSTEM_PROMPT
+    kb = get_kb() if use_kb else None
+    if kb:
+        block, _ = kb.prompt_block(str(review.get('评价内容') or ''))
+        if block:
+            system = SYSTEM_PROMPT_TPL.replace('{kb_rules}', KB_RULES)
+            user_text += '\n\n' + block
     body = {'model': AI_MODEL, 'temperature': 0.2, 'response_format': {'type': 'json_object'},
-            'messages': [{'role': 'system', 'content': SYSTEM_PROMPT},
-                         {'role': 'user', 'content': json.dumps(user, ensure_ascii=False)}]}
+            'messages': [{'role': 'system', 'content': system},
+                         {'role': 'user', 'content': user_text}]}
     last = None
     for attempt in range(3):
         try:
@@ -224,7 +251,15 @@ def validate(d, review):
         cat = '情绪发泄或无具体内容'
     if cat != NO_ACTION and cat not in cats:
         cats.insert(0, cat)
-    actions = [str(a).strip() for a in (d.get('整改方法') or []) if str(a).strip()][:2 if star >= 4 else 3]
+    actions, refs, gaps = [], [], 0
+    for a in [str(a).strip() for a in (d.get('整改方法') or []) if str(a).strip()][:2 if star >= 4 else 3]:
+        tags = re.findall(r'[［\[]\s*(K\d{3}|待补充标准)\s*[］\]]', a)
+        a = re.sub(r'\s*[［\[]\s*(K\d{3}|待补充标准)\s*[］\]]', '', a).strip()
+        if '待补充标准' in tags:
+            gaps += 1
+            a += '（暂无企业标准）'
+        refs += [t for t in tags if t != '待补充标准' and t not in refs]
+        actions.append(a)
     sev = d.get('严重程度') if d.get('严重程度') in ('高', '中', '低') else '中'
     if cat == '食品安全':
         sev = '高'
@@ -235,6 +270,7 @@ def validate(d, review):
         'appeal': bool(d.get('需要申诉')) or cat == '疑似恶意或违规',
         'appeal_reason': str(d.get('申诉理由') or ''),
         'escalate': bool(d.get('需上报')) or cat == '食品安全',
+        'kb_refs': refs, 'kb_gaps': gaps,
     }
 
 
@@ -300,6 +336,9 @@ def build_message(case, review, roster):
         meta += ' · 已回复顾客'
     lines += [meta, f"> {content}", f"**问题**：{case['summary']}", '**整改方法**']
     lines += [f"{i}. {a}" for i, a in enumerate(case['actions'], 1)]
+    kb = get_kb()
+    if case.get('kb_refs') and kb:
+        lines.append('**依据**：' + '；'.join(f"{k} {kb.label(k)}" for k in case['kb_refs']))
     lines.append(f"**截止**：{fmt_dt(case['deadline_dt'])}　**需回传**：{case['evidence']}")
     if case['appeal']:
         lines.append(f"**⚠ 疑似恶意，请今天内向平台申诉**：{case['appeal_reason'] or '内容疑似不实或恶意攻击'}")
@@ -361,7 +400,7 @@ LEDGER_COLS = [('case_id', '编号'), ('city', '城市'), ('store', '门店'), (
                ('deadline', '截止时间'), ('status', '状态'), ('assignee', '负责人'),
                ('appeal', '需申诉'), ('appeal_status', '申诉状态'), ('escalate', '已上报'),
                ('submitted_at', '店长提交时间'), ('manager_reply', '店长回复'), ('reply_photos', '照片数'),
-               ('reviewer', '验收人'), ('reviewed_at', '验收时间'), ('review_note', '验收意见'),
+               ('kb_refs', '整改依据'), ('reviewer', '验收人'), ('reviewed_at', '验收时间'), ('review_note', '验收意见'),
                ('returned_count', '退回次数'), ('overdue_count', '逾期次数'),
                ('mode', '发送模式'), ('sent_at', '发送时间'), ('content', '评价原文')]
 
@@ -431,6 +470,10 @@ def day_summary(con, days, label):
         f'> 核对：总评价{total} = {lo}星及以下{low} + {mid_name}{mid} + 5星{high}；'
         f'中差评{h} = {lo}星及以下{h_low} + {mid_name}有问题{h_mid}',
     ]
+    if get_kb():
+        cited = sum(1 for c in handled if (c['kb_refs'] or ''))
+        gaps = sum(c['kb_gaps'] or 0 for c in handled)
+        lines.append(f'知识库：{cited}条整改引用了企业标准，{gaps}条整改方法暂无企业标准（待补充）')
     if unanalyzed > 0:
         lines.append(f'⚠ 还有 {unanalyzed} 条 AI 分析失败，没有处理。重跑 ./process.sh --date {ds[0]} 可补上')
     if sent < h:
@@ -539,6 +582,8 @@ def main():
                     created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                   fields + (rid, now.isoformat(timespec='seconds')))
                 case_id = cur.lastrowid
+            con.execute('UPDATE cases SET kb_refs=?, kb_gaps=? WHERE case_id=?',
+                        (','.join(res['kb_refs']), res['kb_gaps'], case_id))
             con.commit()
             case['case_id'] = case_id
 

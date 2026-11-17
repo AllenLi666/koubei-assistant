@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""知识库接入测试：检索、AI 引用编号、消息“依据”、台账、汇总统计、审核“删”生效。
+用法（仓库根目录）：python3 tests/test_kb.py"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+sys.path.insert(0, str(ROOT / 'server'))
+from test_phase1 import free_port, make_fixtures  # noqa: E402
+
+
+def make_kb(path, delete_k002=False):
+    from openpyxl import Workbook
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '知识条目'
+    ws.append(['编号', '来源', '标题', '内容', '适用问题编码', '适用问题', '负责岗位', '审核', '修改后内容', '备注'])
+    ws.append(['K001', '四色卡·菜品黄卡', '红线', '菜品有异物（客人投诉/现场发现）扣20分', 'A1', '', '厨师长', '', '', ''])
+    ws.append(['K002', '运营手册', '传菜服务标准（四看八不传）', '异物异味不传，温度不够不传', 'A1,B11', '', '传菜',
+               '删' if delete_k002 else '', '', ''])
+    ws.append(['K003', '四色卡·卫生蓝卡', '桌面摆台及餐具卫生', '餐具无破损，干净无污渍', 'E1', '', '店长', '改', '餐具一客一消毒，无口红印', ''])
+    ws.append(['K004', '运营手册', '投诉处理流程', '诚恳道歉 认真倾听', 'ALL,D5', '', '店长', '', '', ''])
+    ws2 = wb.create_sheet('问题对照')
+    ws2.append(['编码', '大类', '问题', '首选标准编号', '首选标准', '说明'])
+    ws2.append(['A1', '食品安全', '异物', 'K001,K002', '', ''])
+    ws2.append(['E1', '卫生', '餐具', 'K003', '', ''])
+    ws2.append(['E3', '卫生', '洗手间', '', '', '暂无'])
+    ws3 = wb.create_sheet('菜品')
+    ws3.append(['菜名', '别名', '分类', '标签', '菜品介绍', '状态'])
+    ws3.append(['炭烧蜜汁叉烧', '叉烧 蜜汁叉烧', '六大招牌', '6大招牌菜', '精品梅肉', ''])
+    wb.save(path)
+
+
+def main():
+    fails = []
+
+    def check(c, m):
+        print(('  ✓ ' if c else '  ✗ ') + m)
+        if not c:
+            fails.append(m)
+
+    print('== 1. 检索')
+    tmp = Path(tempfile.mkdtemp(prefix='koubei-kb-'))
+    make_kb(tmp / 'kb.xlsx')
+    import kb
+    K = kb.KB.load(tmp / 'kb.xlsx')
+    picked, codes, dishes = K.retrieve('菜里有小虫，叉烧也凉了')
+    ids = [e['id'] for e in picked]
+    check('A1' in codes and ids[:2] == ['K001', 'K002'], '异物优先引用对照表里的首选标准')
+    check(ids[-1] == 'K004', '投诉处理流程总是带上')
+    check([d['name'] for d in dishes] == ['炭烧蜜汁叉烧'], '识别出菜品（别名“叉烧”）')
+    p2, c2, _ = K.retrieve('餐具上有口红印，洗手间很臭')
+    check(any(e['id'] == 'K003' and '一客一消毒' in e['content'] for e in p2), '审核“改”使用修改后内容')
+    check(not any('E3' in e['types'] for e in p2), '洗手间没有标准：不拿无关条目凑数')
+    make_kb(tmp / 'kb2.xlsx', delete_k002=True)
+    check('K002' not in K.load(tmp / 'kb2.xlsx').by_id, '审核“删”的条目不再使用')
+
+    print('== 2. 派发时引用知识库')
+    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py'):
+        shutil.copy(ROOT / 'server' / f, tmp / f)
+    make_fixtures(tmp)
+    shutil.copy(tmp / 'kb.xlsx', tmp / 'config' / '知识库.xlsx')
+    port = free_port()
+    base = f'http://127.0.0.1:{port}'
+    log = tmp / 'ding.log'
+    log.write_text('')
+    (tmp / '.env').write_text('\n'.join([
+        'DINGTALK_APP_KEY=dingkey', 'DINGTALK_APP_SECRET=dingsecret', 'DINGTALK_NOTIFY_MOBILES=13800000000',
+        'DASHSCOPE_API_KEY=sk-test', 'DISPATCH_MODE=test', 'DISPATCH_CHANNEL=private', '']), encoding='utf-8')
+    env = {**os.environ, 'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1', 'DINGTALK_API_BASE': base,
+           'DINGTALK_OAPI_BASE': base, 'DASHSCOPE_BASE_URL': f'{base}/compatible-mode/v1'}
+    mock = subprocess.Popen([sys.executable, str(ROOT / 'tests' / 'mock_server.py'), str(port), str(tmp), str(log)])
+    time.sleep(1)
+    try:
+        p = subprocess.run([sys.executable, 'phase1.py', '--date', '2026-11-09'], cwd=tmp, env=env,
+                           capture_output=True, text=True, timeout=300)
+        import urllib.request
+        st = json.loads(urllib.request.urlopen(f'{base}/state').read())
+        msgs = [m for m in st['msgs'] if m.get('text')]
+        bug = next((m for m in msgs if '合生汇' in (m['title'] or '')), None)
+        check(p.returncode == 0 and st.get('kb_prompts', 0) >= 1, 'AI 收到了企业标准')
+        check(bug and '**依据**：K001 四色卡·菜品黄卡·红线' in bug['text'], '消息里显示依据')
+        check(bug and '（暂无企业标准）' in bug['text'], '没有标准的整改方法标“暂无企业标准”')
+        check(bug and '［' not in bug['text'], '消息里不残留编号标记')
+        summ = [m for m in msgs if m['title'] == '中差评处理汇总']
+        check(summ and '知识库：' in summ[-1]['text'] and '待补充' in summ[-1]['text'], '汇总统计引用和缺口')
+        ledger = (tmp / 'data' / '执行台账.csv').read_text(encoding='utf-8-sig')
+        check('整改依据' in ledger.splitlines()[0] and 'K001' in ledger, '台账记录整改依据')
+        (tmp / '.env').write_text((tmp / '.env').read_text() + 'KB_ENABLED=0\n')
+        before = st.get('kb_prompts', 0)
+        subprocess.run([sys.executable, 'phase1.py', '--date', '2026-11-09', '--resend', '--dry-run'], cwd=tmp,
+                       env=env, capture_output=True, text=True, timeout=300)
+        st = json.loads(urllib.request.urlopen(f'{base}/state').read())
+        check(st.get('kb_prompts', 0) == before, 'KB_ENABLED=0 时不用知识库')
+    finally:
+        mock.terminate()
+    print(f'\n{"全部通过" if not fails else f"{len(fails)} 项失败"}（临时目录 {tmp}）')
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == '__main__':
+    main()
