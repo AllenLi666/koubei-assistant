@@ -78,6 +78,14 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/compatible-mode/v1/chat/completions':
             assert self.headers.get('Authorization') == 'Bearer sk-test'
             b = json.loads(body); rv = json.loads(b['messages'][1]['content'])
+            if isinstance(rv, list):   # 历史批量分类
+                kw = [('咸','B1'),('甜','B2'),('油','B3'),('份量','B9'),('量少','B9'),('凉','B10'),('慢','C1'),('态度','D1'),('贵','G1'),('头发','A1'),('脏','E2')]
+                res = []
+                for i, x in enumerate(rv):
+                    if i == 0 and len(rv) > 1: continue   # 故意漏一条，测单条重试
+                    codes = [c for k, c in kw if k in x['评价']] or ['H2']
+                    res.append({'id': x['id'], '问题': codes + ['ZZ'], '菜品': ['蜜汁叉烧'] if '叉烧' in x['评价'] else [], '摘要': x['评价'][:15]})
+                return self.send(200, json.dumps({'choices':[{'message':{'content': json.dumps({'结果': res}, ensure_ascii=False)}}]}), 'application/json')
             STATE.setdefault('ai_calls', 0); STATE['ai_calls'] += 1
             c = rv.get('评价内容') or ''; star = float(rv.get('星级') or 0)
             if '虫' in c: out = {"类型":"食品安全","所有类型":["食品安全","服务"],"严重程度":"高","问题摘要":"菜里吃出小虫","整改方法":["今天午市前厨师长检查蔬菜清洗流程","店长致电顾客致歉"],"回复话术":"非常抱歉……","需要申诉":False,"申诉理由":"","需上报":True}
