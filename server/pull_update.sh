@@ -12,5 +12,13 @@ echo "   当前版本：$(git log -1 --format='%h %s')"
 echo "== 2/3 复制程序文件到 $TARGET"
 cp server/*.py server/*.sh server/.env.example server/使用说明.md "$TARGET"/ || exit 1
 chmod +x "$TARGET"/*.sh
+if [ -f knowledge/知识库.xlsx ]; then
+  mkdir -p "$TARGET/config"
+  if [ -f "$TARGET/config/知识库.xlsx" ] && ! cmp -s knowledge/知识库.xlsx "$TARGET/config/知识库.xlsx"; then
+    cp "$TARGET/config/知识库.xlsx" "$TARGET/config/知识库_备份_$(date +%m%d_%H%M).xlsx"
+    echo "   服务器上原来的知识库已备份"
+  fi
+  cp knowledge/知识库.xlsx "$TARGET/config/知识库.xlsx" && echo "   知识库已更新为 GitHub 上的版本"
+fi
 echo "== 3/3 执行更新"
 cd "$TARGET" && bash update.sh
