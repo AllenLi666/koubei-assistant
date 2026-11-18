@@ -43,6 +43,8 @@ for c in cmds:
     elif c[0] == 'soon':
         con = t.con_(); import datetime as dt
         con.execute('UPDATE cases SET deadline=? WHERE case_id=?', ((t.now() + dt.timedelta(hours=c[2])).isoformat(timespec='minutes'), c[1])); con.commit()
+    elif c[0] == 'since_now':
+        con = t.con_(); t.ENV['TRACK_SINCE'] = ''; t.kv_set(con, 'track_since', t.ts())
     elif c[0] == 'case':
         r = t.con_().execute('SELECT * FROM cases WHERE case_id=?', (c[1],)).fetchone()
         say(f'case{c[1]}', dict(r))
@@ -74,7 +76,7 @@ def main():
         'DINGTALK_APP_KEY=dingkey', 'DINGTALK_APP_SECRET=dingsecret',
         'DINGTALK_NOTIFY_MOBILES=13800000000', 'DINGTALK_REVIEWER_MOBILES=',
         'DASHSCOPE_API_KEY=sk-test', 'DISPATCH_MODE=test', 'DISPATCH_CHANNEL=private', 'STORE_ROSTER=',
-        'QUIET_HOURS=0,0', '']), encoding='utf-8')
+        'QUIET_HOURS=0,0', 'TRACK_SINCE=2000-01-01', '']), encoding='utf-8')
     env = {**os.environ, 'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost',
            'DINGTALK_API_BASE': base, 'DINGTALK_OAPI_BASE': base, 'DASHSCOPE_BASE_URL': f'{base}/compatible-mode/v1'}
     mock = subprocess.Popen([sys.executable, str(ROOT / 'tests' / 'mock_server.py'), str(port), str(tmp), str(log)])
@@ -167,10 +169,14 @@ def main():
         ticks = [v for k, v in r if k == 'tick']
         check(ticks[0] >= 1 and ticks[1] == 0, '截止前 1 小时提醒一次，不重复')
         check(ticks[2] >= 1 and ticks[3] >= 1 and ticks[4] >= 1 and ticks[5] >= 1 and ticks[6] == 0, '逾期、24h、48h、72h 各升级一次，不重复')
+        r4 = drive(['overdue', 4, 80], ['overdue', 5, 80], ['tick'], ['case', 4])
+        check(r4[0][1] == 1 and r4[1][1]['escalation_level'] == 4, '一次逾期很久的：只报最高一级（监督群 1 条），不逐级补发')
+        r6 = drive(['since_now'], ['overdue', 6, 30], ['tick'])
+        check(r6[0][1] == 0, '“从现在开始追踪”之后，之前派发的旧单不再提醒')
         c2 = r[-1][1]
         check(c2['escalation_level'] == 4 and c2['overdue_count'] == 1, '#2 升级到最高级，逾期计 1 次')
         priv = mock_state()['msgs']
-        check(any('快到截止时间' in (m['title'] or '') for m in priv), '截止前提醒发给店长')
+        check(any('还有不到' in (m['text'] or '') for m in priv), '截止前提醒发给店长')
         check(any('测试模式：正式上线后发给 区域经理' in (m['text'] or '') for m in priv), '逾期 24h 通知区域经理')
         g = mock_state()['group_msgs']
         check(any('逾期超过 72 小时' in (m['text'] or '') for m in g), '逾期 72h 列入监督群')

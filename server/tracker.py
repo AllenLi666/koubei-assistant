@@ -20,6 +20,7 @@
   ./track.sh 模拟回复 379 内容     不经过钉钉，模拟店长回复（排查问题用）
   ./track.sh 模拟逾期 379 25       把 #379 的截止时间改到 25 小时前，再检查一次（测试升级用）
   ./track.sh 待验收                列出已提交、待品牌部验收的
+  ./track.sh 从现在开始追踪        之前派发的差评（比如测试发的）不再提醒，正式上线前执行一次
 """
 
 import datetime as dt
@@ -423,49 +424,77 @@ def quiet_now():
     return (h >= a or h < b) if a > b else (a <= h < b)
 
 
+def track_since(con):
+    """只追踪这个时间之后派发的差评（第一次运行时记为当时，避免对以前测试派发的旧单发提醒）。"""
+    v = ENV.get('TRACK_SINCE') or kv_get(con, 'track_since')
+    if not v:
+        v = ts()
+        kv_set(con, 'track_since', v)
+    return v
+
+
 def tick(force=False):
+    """检查截止和逾期。同一个人的提醒合并成一条消息；一条差评一次只发当前最高一级，不逐级补发。"""
     if quiet_now() and not force:
         return 0
     con = con_()
+    since = track_since(con)
     rows = con.execute("SELECT * FROM cases WHERE status IN ('待处理','已退回') AND sent_at IS NOT NULL "
-                       "AND deadline IS NOT NULL").fetchall()
-    n = 0
+                       "AND deadline IS NOT NULL AND sent_at >= ? ORDER BY case_id", (since,)).fetchall()
+    batches = {}      # (角色, 手机号, 收件人说明) → [(标题类别, 一行内容)]
     over_72 = []
+
+    def add(role, mob, who, kind, line):
+        batches.setdefault((role, mob or '', who), []).append((kind, line))
+
     for c in rows:
         ddl = parse_dt(c['deadline'])
         hours = (now() - ddl).total_seconds() / 3600
         info = roster_info(c['store'])
         label = store_label(con, c)
-        mgr = f'{label}店长 {info.get("manager", "")}'
+        mgr = f'{label}店长 {info.get("manager", "")}'.strip()
         lvl = c['escalation_level'] or 0
+        line = f"#{c['case_id']} {label} · {c['category']} · {(c['summary'] or '')[:30]}"
         if hours < 0:
             if -hours <= REMIND_BEFORE_H and not c['reminded']:
-                notify_person('店长', info.get('manager_mobile'), f'#{c["case_id"]} 快到截止时间',
-                              f'### ⏰ #{c["case_id"]} 还有不到 {REMIND_BEFORE_H:g} 小时截止\n\n' + case_brief(con, c)
-                              + f'\n\n截止 {p1.fmt_dt(ddl)}，处理完直接回复：#{c["case_id"]} + 执行情况', mgr)
+                add('店长', info.get('manager_mobile'), mgr, 'remind', f'{line}（{p1.fmt_dt(ddl)} 截止）')
                 con.execute('UPDATE cases SET reminded=1 WHERE case_id=?', (c['case_id'],))
                 event(con, c['case_id'], '截止前提醒', '系统')
-                n += 1
             continue
-        steps = [(0, 1, '店长', info.get('manager_mobile'), mgr),
-                 (ESC_H[0], 2, '区域经理', info.get('area_mgr_mobile'), f'区域经理 {info.get("area_mgr", "")}'),
-                 (ESC_H[1], 3, '区域总', info.get('area_head_mobile'), f'区域总 {info.get("area_head", "")}')]
-        for h_need, level, role, mob, who in steps:
-            if hours >= h_need and lvl < level:
-                head = (f'### ⚠ #{c["case_id"]} 已逾期' if level == 1
-                        else f'### ⚠ #{c["case_id"]} 逾期超过 {h_need:g} 小时，请督促')
-                notify_person(role, mob, f'#{c["case_id"]} 逾期',
-                              head + '\n\n' + case_brief(con, c) + f'\n\n截止 {p1.fmt_dt(ddl)}（{mgr}）', who)
-                con.execute('UPDATE cases SET escalation_level=?, overdue_count=overdue_count+? WHERE case_id=?',
-                            (level, 1 if level == 1 else 0, c['case_id']))
-                event(con, c['case_id'], f'逾期升级到{role}', '系统', f'逾期 {hours:.0f} 小时')
-                lvl = level
-                n += 1
-        if hours >= ESC_H[2] and lvl < 4:
+        target = 1 + (hours >= ESC_H[0]) + (hours >= ESC_H[1]) + (hours >= ESC_H[2])
+        if target <= lvl:
+            continue
+        if lvl == 0:
+            con.execute('UPDATE cases SET overdue_count=overdue_count+1 WHERE case_id=?', (c['case_id'],))
+        con.execute('UPDATE cases SET escalation_level=? WHERE case_id=?', (target, c['case_id']))
+        late = f'{line}（逾期 {hours:.0f} 小时，{mgr}）'
+        if target == 1:
+            add('店长', info.get('manager_mobile'), mgr, 'overdue', f'{line}（{p1.fmt_dt(ddl)} 已截止）')
+            event(con, c['case_id'], '逾期提醒店长', '系统', f'逾期 {hours:.0f} 小时')
+        elif target == 2:
+            add('区域经理', info.get('area_mgr_mobile'), f'区域经理 {info.get("area_mgr", "")}'.strip(), 'esc', late)
+            event(con, c['case_id'], '逾期升级到区域经理', '系统', f'逾期 {hours:.0f} 小时')
+        elif target == 3:
+            add('区域总', info.get('area_head_mobile'), f'区域总 {info.get("area_head", "")}'.strip(), 'esc', late)
+            event(con, c['case_id'], '逾期升级到区域总', '系统', f'逾期 {hours:.0f} 小时')
+        else:
             over_72.append((c, hours))
-            con.execute('UPDATE cases SET escalation_level=4 WHERE case_id=?', (c['case_id'],))
             event(con, c['case_id'], '逾期报老板', '系统', f'逾期 {hours:.0f} 小时')
-        con.commit()
+    con.commit()
+
+    n = 0
+    titles = {'remind': f'⏰ 还有不到 {REMIND_BEFORE_H:g} 小时截止', 'overdue': '⚠ 已逾期，请尽快处理',
+              'esc': '⚠ 逾期未处理，请督促'}
+    for (role, mob, who), items in batches.items():
+        parts = []
+        for kind in ('overdue', 'esc', 'remind'):
+            lines = [l for k, l in items if k == kind]
+            if lines:
+                parts.append(f'**{titles[kind]}（{len(lines)} 条）**\n\n' + '\n\n'.join(f'- {l}' for l in lines[:30])
+                             + (f'\n\n……另有 {len(lines) - 30} 条' if len(lines) > 30 else ''))
+        foot = '\n\n处理完直接回复：#编号 + 执行情况，可附照片；发“待办”查看全部' if role == '店长' else ''
+        notify_person(role, mob, f'差评处理提醒（{len(items)} 条）', f'### 差评处理提醒\n\n' + '\n\n'.join(parts) + foot, who)
+        n += 1
     if over_72:
         to_supervision('超期未办', f'### ⚠ 逾期超过 {ESC_H[2]:g} 小时仍未处理（{len(over_72)} 条）\n\n' + '\n\n'.join(
             f'- #{c["case_id"]} {store_label(con, c)} · {c["category"]} · 逾期 {h:.0f} 小时' for c, h in over_72))
@@ -480,7 +509,8 @@ def exec_section(con):
     cnt = dict(con.execute("SELECT status, COUNT(*) FROM cases WHERE status != ? AND sent_at IS NOT NULL "
                            "GROUP BY status", (p1.NO_ACTION,)).fetchall())
     overdue = con.execute("SELECT * FROM cases WHERE status IN ('待处理','已退回') AND sent_at IS NOT NULL "
-                          "AND deadline < ? ORDER BY deadline", (now().isoformat(timespec='minutes'),)).fetchall()
+                          "AND deadline < ? AND sent_at >= ? ORDER BY deadline",
+                          (now().isoformat(timespec='minutes'), track_since(con))).fetchall()
     lines = ['**执行情况（截至现在，全部已派发的）**',
              f'待处理{cnt.get("待处理", 0)}条，已提交待验收{cnt.get("已提交", 0)}条，'
              f'已验收{cnt.get("已验收", 0)}条，已退回待重做{cnt.get("已退回", 0)}条，逾期未办{len(overdue)}条']
@@ -565,6 +595,9 @@ def cli(argv):
         uid = DT.userid(admins()[0])
         print(handle_message(uid, '测试店长', '1', 'private', [f'#{argv[1].lstrip("#")} ' + ' '.join(argv[2:])]))
         flush_forwards(force=True)
+    elif cmd == '从现在开始追踪':
+        kv_set(con, 'track_since', ts())
+        print(f'已设置：只追踪 {kv_get(con, "track_since")} 之后派发的差评，之前的不再提醒')
     elif cmd == '模拟逾期':
         cid, h = int(argv[1].lstrip('#')), float(argv[2] if len(argv) > 2 else 1)
         con.execute('UPDATE cases SET deadline=? WHERE case_id=?',
