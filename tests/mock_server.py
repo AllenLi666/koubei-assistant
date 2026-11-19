@@ -78,6 +78,28 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/compatible-mode/v1/chat/completions':
             assert self.headers.get('Authorization') == 'Bearer sk-test'
             b = json.loads(body); rv = json.JSONDecoder().raw_decode(b['messages'][1]['content'])[0]
+            sysmsg = b['messages'][0]['content']
+            if '决策建议' in sysmsg:     # 创始人周报：决策建议
+                STATE['advice_calls'] = STATE.get('advice_calls', 0) + 1
+                adv = {'建议': [{'现象': '份量问题本周 2 条，涉及 2 家店', '判断': '产品层面', '建议': '复核招牌菜份量',
+                                 '由谁决定': '行政总厨'}]}
+                return self.send(200, json.dumps({'choices': [{'message': {'content': json.dumps(adv, ensure_ascii=False)}}]}), 'application/json')
+            if '表扬' in sysmsg and isinstance(rv, list):   # AI 拆分：问题点 + 表扬（知识库编码）
+                STATE['extract_calls'] = STATE.get('extract_calls', 0) + 1
+                kw = [('虫', 'A1'), ('头发', 'A1'), ('拉肚子', 'A2'), ('咸', 'B1'), ('甜', 'B2'), ('份量', 'B10'),
+                      ('量少', 'B10'), ('凉', 'B11'), ('慢', 'C1'), ('排队', 'C4'), ('态度', 'D1'), ('没人理', 'D2'),
+                      ('脏', 'E2'), ('餐具', 'E1'), ('热', 'F2'), ('贵', 'G1'), ('团购', 'G2'), ('没去过', 'H1')]
+                res = []
+                for x in rv:
+                    t = x['评价']
+                    probs = [{'编码': c, '菜品': '叉烧' if '叉烧' in t else ('炒饭' if '炒饭' in t else ''), '描述': t[:12]}
+                             for k, c in kw if k in t]
+                    if not probs and float(x['星级'] or 0) <= 3.5:
+                        probs = [{'编码': 'H2', '菜品': '', '描述': ''}]
+                    pr = [{'对象': '员工', '名称': '小王', '描述': '很热情'}] if '小王' in t else (
+                         [{'对象': '菜品', '名称': '咖喱面包鸡', '描述': '好吃'}] if '好吃' in t else [])
+                    res.append({'id': x['id'], '问题': probs + [{'编码': 'ZZ'}], '表扬': pr})
+                return self.send(200, json.dumps({'choices': [{'message': {'content': json.dumps({'结果': res}, ensure_ascii=False)}}]}), 'application/json')
             if isinstance(rv, list):   # 历史批量分类
                 kw = [('咸','B1'),('甜','B2'),('油','B3'),('份量','B9'),('量少','B9'),('凉','B10'),('慢','C1'),('态度','D1'),('贵','G1'),('头发','A1'),('脏','E2')]
                 res = []

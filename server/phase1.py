@@ -71,6 +71,9 @@ GROUP_SECRET = ENV.get('DINGTALK_GROUP_SECRET', '')
 CHANNEL = (ENV.get('DISPATCH_CHANNEL') or ('group' if GROUP_WEBHOOK else 'private')).strip().lower()
 STAR_MUST = float(ENV.get('STAR_MUST_HANDLE') or 3.5)   # 这个星级及以下必须处理
 STAR_CHECK = float(ENV.get('STAR_AI_CHECK') or 4.5)     # 这个星级及以下由 AI 判断是否有问题
+# 4–4.5 星里带的小问题：weekly = 不单条发，进门店周报（新流程，默认）；todo = 和以前一样单条发待办
+MID_MODE = (ENV.get('MID_REVIEW_MODE') or 'weekly').strip().lower()
+QUEUE_DAYS = 3   # 排队待发的差评，超过 3 天没发出就不再补发（避免发很久以前的）
 
 # 问题类型 → 处理时限（小时；'today' = 当天 23:59）和凭证要求
 CATEGORIES = {
@@ -185,6 +188,8 @@ def load_roster():
         return None
     ix = {k: col(*v) for k, v in {
         'store': ('门店名称',), 'manager': ('店长姓名',), 'manager_mobile': ('店长钉钉手机号',),
+        'chef': ('厨师长姓名',), 'chef_mobile': ('厨师长钉钉手机号',), 'region': ('区域',),
+        'store_id': ('门店美团ID',), 'city': ('城市',),
         'backup': ('代岗人姓名',), 'backup_mobile': ('代岗人钉钉手机号',),
         'area_mgr': ('区域经理姓名',), 'area_mgr_mobile': ('区域经理钉钉手机号',),
         'area_head': ('区域总姓名',), 'area_head_mobile': ('区域总钉钉手机号',),
@@ -198,8 +203,24 @@ def load_roster():
         if not get('store'):
             continue
         info = {k: get(k) for k in ix}
-        out[norm(info['store'])] = info
+        if info.get('store_id'):
+            out['id:' + info['store_id'].split('.')[0]] = info      # 同名门店（如京沪两家合生汇店）按美团 ID 区分
+        key = norm(info['store'])
+        if key in out and out[key].get('city') != info.get('city'):
+            out[key] = {**out[key], 'ambiguous': True}
+        else:
+            out.setdefault(key, info)
     return out
+
+
+def roster_get(roster, store, store_id=''):
+    sid = str(store_id or '').split('.')[0]
+    if sid and ('id:' + sid) in roster:
+        return roster['id:' + sid]
+    info = roster.get(norm(store))
+    if info and sid and (info.get('store_id') or '').split('.')[0] not in ('', sid):
+        return None          # 名单里同名门店填了别的美团 ID：不是这家店，不能按名字认
+    return info
 
 
 # ---------------- AI ----------------
@@ -299,11 +320,23 @@ def fmt_dt(t):
     return f'{t.month}/{t.day} {t:%H:%M}'
 
 
-def who_for(store, roster):
-    info = roster.get(norm(store))
+def recipients(info, category):
+    """按问题类型决定发给谁：出品→厨师长；食品安全→店长+厨师长；其他→店长。返回 [(角色, 姓名, 手机号)]。"""
+    info = info or {}
+    mgr = ('店长', info.get('manager', ''), info.get('manager_mobile', ''))
+    chef = ('厨师长', info.get('chef', ''), info.get('chef_mobile', ''))
+    if category == '出品':
+        return [chef] if chef[2] else [mgr]
+    if category == '食品安全':
+        return [mgr] + ([chef] if chef[2] else [])
+    return [mgr]
+
+
+def who_for(store, roster, category='', store_id=''):
+    info = roster_get(roster, store, store_id)
     if not info:
         return None, None
-    return info, f"{store}店长 {info.get('manager') or ''}".strip()
+    return info, '、'.join(f"{store}{role} {name}".strip() for role, name, _ in recipients(info, category))
 
 
 def city_of(review):
@@ -317,7 +350,7 @@ def store_label(review):
 
 
 def build_message(case, review, roster):
-    info, who = who_for(review['门店'], roster)
+    info, who = who_for(review['门店'], roster, case.get('category', ''), review.get('门店ID', ''))
     name = store_label(review)
     sev_tag = {'高': '🔴 高', '中': '🟠 中', '低': '🟢 低'}[case['severity']]
     lines = [f"### 【差评待处理】{name} · {case['category']}"]
@@ -375,19 +408,18 @@ def group_send(title, text, at_mobiles=None):
         raise RuntimeError(f'群消息发送失败：{res}')
 
 
-def send_case(title, text, info):
+def send_case(title, text, info, category=''):
+    mobiles = [m for _, _, m in recipients(info, category) if m]
     if CHANNEL == 'group':
         at = []
         if MODE == 'live':
-            mobile = (info or {}).get('manager_mobile')
-            at = [mobile] if mobile else list(rb.DT.mobiles)  # 名单里没有这家店：@ 管理员
+            at = mobiles or list(rb.DT.mobiles)  # 名单里没有这家店：@ 管理员
         group_send(title, text, at)
         return 'group' + (f":{','.join(at)}" if at else '')
     if MODE == 'live':
-        mobile = (info or {}).get('manager_mobile')
-        if mobile:
-            rb.DT.send('sampleMarkdown', {'title': title, 'text': text}, mobiles=[mobile])
-            return mobile
+        if mobiles:
+            rb.DT.send('sampleMarkdown', {'title': title, 'text': text}, mobiles=mobiles)
+            return ','.join(mobiles)
         # 名单里没有这家店：转给管理员，避免差评没人处理
     rb.DT.markdown(title, text)
     return ','.join(rb.DT.mobiles)
@@ -482,11 +514,142 @@ def day_summary(con, days, label):
 
 
 # ---------------- 主流程 ----------------
+def summary_text(con, days, label, title='中差评处理汇总'):
+    """新流程的汇总（也给周报用）：中差评 = 3.5 星及以下 + 4–4.5 星里有具体问题的；后者进周报不单条发。"""
+    if MID_MODE == 'todo':
+        return day_summary(con, days, label)
+    import analyze
+    analyze.ensure_tables(con)
+    ds = [d.isoformat() for d in days]
+    q = ','.join('?' * len(ds))
+    revs = con.execute(f"SELECT review_id, store, store_id, star FROM reviews WHERE review_date IN ({q})", ds).fetchall()
+    total = len(revs)
+    stores = len({r['store_id'] or norm(r['store']) for r in revs})
+    low_ids = {r['review_id'] for r in revs if r['star'] <= STAR_MUST}
+    mid_ids = {r['review_id'] for r in revs if STAR_MUST < r['star'] <= STAR_CHECK}
+    high = total - len(low_ids) - len(mid_ids)
+    iss = {}
+    for row in con.execute(f"SELECT review_id, code FROM issues WHERE review_date IN ({q}) ORDER BY id", ds):
+        iss.setdefault(row['review_id'], []).append(row['code'])
+    real = lambda rid: [c for c in iss.get(rid, []) if not c.startswith('H')]
+    mid_issue = {rid for rid in mid_ids if real(rid)}
+    cases = {c['review_id']: c for c in con.execute(
+        f"SELECT c.* FROM cases c JOIN reviews r ON r.review_id = c.review_id WHERE r.review_date IN ({q})", ds)}
+    fs_mid = {rid for rid in mid_ids | (set(cases) - low_ids)
+              if any(c.startswith('A') for c in iss.get(rid, []))}
+    cats = {}
+    for rid in low_ids | mid_issue:
+        c = cases.get(rid)
+        cat = (c['category'] if c and c['category'] != NO_ACTION
+               else analyze.category_of(sorted(real(rid) or iss.get(rid) or ['H2'])[0]))
+        cats[cat] = cats.get(cat, 0) + 1
+    cat_txt = '，'.join(f'{k}{v}' for k, v in sorted(cats.items(), key=lambda x: -x[1]))
+    if '食品安全' not in cats:
+        cat_txt = (cat_txt + '，' if cat_txt else '') + '食品安全0'
+    handled = [c for c in cases.values() if c['status'] != NO_ACTION]
+    sent = sum(1 for c in handled if c['sent_at'])
+    queued = sum(1 for c in handled if not c['sent_at'])
+    appeal = sum(1 for c in handled if c['appeal'])
+    escalate = sum(1 for c in handled if c['escalate'])
+    h = len(low_ids) + len(mid_issue)
+    lo = f'{STAR_MUST:g}'
+    mid_name = f'{STAR_MUST + 0.5:g}星-{STAR_CHECK:g}星'
+    weekly = len(mid_issue - set(cases))
+    lines = [
+        f'### {title} {label}',
+        f'门店数：{stores}家，总评价：{total}条，中差评：{h}条，已发待办：{sent}条'
+        + (f'（待 14:00 发送 {queued} 条）' if queued else '') + f'，进周报：{weekly}条',
+        f'问题类型：{cat_txt}',
+        f'疑似恶意需申诉{appeal}条，需上报{escalate}条',
+        f'{mid_name}评价：{len(mid_ids)}条（有具体问题{len(mid_issue)}条，无需处理{len(mid_ids) - len(mid_issue)}条）',
+        f'> 核对：总评价{total} = {lo}星及以下{len(low_ids)} + {mid_name}{len(mid_ids)} + 5星{high}；'
+        f'中差评{h} = {lo}星及以下{len(low_ids)} + {mid_name}有问题{len(mid_issue)}',
+    ]
+    if fs_mid:
+        lines.append(f'其中 4 星以上涉及食品安全 {len(fs_mid)} 条，已按食品安全立即发出')
+    if get_kb() and handled:
+        cited = sum(1 for c in handled if (c['kb_refs'] or ''))
+        gaps = sum(c['kb_gaps'] or 0 for c in handled)
+        lines.append(f'知识库：{cited}条整改引用了企业标准，{gaps}条整改方法暂无企业标准（待补充）')
+    unanalyzed = len(low_ids - {c['review_id'] for c in handled})
+    if unanalyzed > 0:
+        lines.append(f'⚠ 还有 {unanalyzed} 条 3.5 星及以下没有处理成功。重跑 ./process.sh --date {ds[0]} 可补上')
+    return '\n\n'.join(lines)
+
+
 def load_day(day):
     p = DATA_DIR / f'点评美团评价_{day}.json'
     if not p.exists():
         return None
     return json.loads(p.read_text(encoding='utf-8'))['评价']
+
+
+def review_from_db(con, rid):
+    r = con.execute('SELECT * FROM reviews WHERE review_id=?', (rid,)).fetchone()
+    if not r:
+        return None
+    return {'评价ID': r['review_id'], '平台': r['platform'], '门店': r['store'], '门店ID': r['store_id'],
+            '城市': r['city'], '评价时间': r['review_time'], '星级': r['star'], '评价内容': r['content'],
+            '已回复': bool(r['replied'])}
+
+
+def case_from_db(c):
+    cats = json.loads(c['categories'] or '[]') or [c['category']]
+    return {'case_id': c['case_id'], 'category': c['category'], 'categories': cats, 'severity': c['severity'] or '中',
+            'summary': c['summary'] or '', 'actions': json.loads(c['actions'] or '[]'), 'reply': c['reply_text'] or '',
+            'appeal': bool(c['appeal']), 'appeal_reason': c['appeal_reason'] or '', 'escalate': bool(c['escalate']),
+            'evidence': c['evidence'] or '', 'kb_refs': [k for k in (c['kb_refs'] or '').split(',') if k]}
+
+
+def send_one(con, case_id, roster, stats):
+    """发送一条已入库的差评（截止时间从发送时起算）。"""
+    c = con.execute('SELECT * FROM cases WHERE case_id=?', (case_id,)).fetchone()
+    r = review_from_db(con, c['review_id'])
+    case = case_from_db(c)
+    send_at = dt.datetime.now(TZ)
+    case['deadline_dt'] = deadline_for(case['categories'], send_at)
+    title, text, info = build_message(case, r, roster)
+    try:
+        to = send_case(title, text, info, case['category'])
+        con.execute('UPDATE cases SET sent_at=?, sent_to=?, deadline=? WHERE case_id=?',
+                    (send_at.isoformat(timespec='seconds'), to, case['deadline_dt'].isoformat(timespec='minutes'),
+                     case_id))
+        con.commit()
+        stats['sent'] += 1
+        log(f'  ✓ #{case_id} {store_label(r)} {r["星级"]}星 → {case["category"]}（{case["severity"]}）已发送')
+        time.sleep(3.5 if CHANNEL == 'group' else 1.2)
+        return True
+    except Exception as e:
+        stats['failed'] += 1
+        log(f'  ✗ #{case_id} 发送失败：{e}')
+        return False
+
+
+def food_safety_notice(con, case_id, codes):
+    """食品安全知会：吃坏肚子/变质 → 区域总、行政总厨、产品研发负责人；异物 → 区域总。"""
+    try:
+        import hq
+        c = con.execute('SELECT * FROM cases WHERE case_id=?', (case_id,)).fetchone()
+        r = review_from_db(con, c['review_id'])
+        sick = bool(set(codes) & {'A2', 'A3'}) or not set(codes) & {'A1'}
+        roles = ['行政总厨', '产品研发负责人'] if sick else []
+        content = (r['评价内容'] or '').replace('\n', ' ')[:120]
+        text = (f"### 🔴 食品安全知会 · {store_label(r)}\n\n{r['平台']} · {r['星级']} 星 · {r['评价时间']}\n\n> {content}"
+                f"\n\n**问题**：{c['summary']}\n\n已发给门店店长、厨师长处理（#{case_id}）。"
+                + ('\n\n请判断是否涉及同批次食材或供应商，需要其他门店一起排查。' if sick
+                   else '\n\n请作为下次到店抽查的重点（帽子、头套、操作规范）。'))
+        hq.notify_roles(roles, f'食品安全知会 #{case_id}', text, extra=hq.store_targets(r['门店'], ['区域总'], r.get('门店ID', '')))
+    except Exception as e:
+        log('  食品安全知会发送失败：', e)
+
+
+def send_queued(con, roster, stats, limit):
+    since = (dt.datetime.now(TZ) - dt.timedelta(days=QUEUE_DAYS)).isoformat(timespec='seconds')
+    rows = con.execute("SELECT case_id FROM cases WHERE sent_at IS NULL AND status='待处理' AND created_at >= ? "
+                       "ORDER BY star, case_id", (since,)).fetchall()
+    log(f'待发送的差评：{len(rows)} 条')
+    for row in rows[:limit]:
+        send_one(con, row['case_id'], roster, stats)
 
 
 def main():
@@ -496,22 +659,32 @@ def main():
     ap.add_argument('--limit', type=int, default=int(ENV.get('MAX_SEND_PER_RUN') or 40))
     ap.add_argument('--resend', action='store_true')
     ap.add_argument('--no-notify', action='store_true')
+    ap.add_argument('--queue', action='store_true', help='早上：分析 + 食品安全立即发，其余排队到下午发')
+    ap.add_argument('--send-queued', action='store_true', help='下午：发送排队的差评 + 每日汇总')
     opt, _ = ap.parse_known_args()  # 忽略只给下载用的参数（如 --platform）
 
     days, label = rb.resolve_range(opt.date)
     roster = load_roster()
     log(f'处理范围：{label}　模式：{"正式" if MODE == "live" else "测试"}　'
         f'发送到：{"钉钉群" if CHANNEL == "group" else "私聊"}　'
-        f'人员名单：{"已加载 " + str(len(roster)) + " 家门店" if roster else "未配置"}')
+        f'人员名单：{"已加载 " + str(len(roster)) + " 家门店" if roster else "未配置"}'
+        + ('　（早上：只发食品安全，其余下午发）' if opt.queue else '') + ('　（下午：发送排队的差评）' if opt.send_queued else ''))
     if MODE == 'live' and not roster:
         raise RuntimeError(f'正式模式需要门店人员名单，没有找到 {ROSTER_PATH}')
 
     con = db_connect()
-    stats = {'total': 0, 'candidates': 0, 'handled': 0, 'no_action': 0, 'sent': 0, 'skipped_dup': 0,
-             'failed': 0, 'cats': {}, 'appeal': 0, 'escalate': 0, 'missing_days': []}
+    stats = {'total': 0, 'candidates': 0, 'handled': 0, 'no_action': 0, 'sent': 0, 'skipped_dup': 0, 'queued': 0,
+             'weekly': 0, 'failed': 0, 'cats': {}, 'appeal': 0, 'escalate': 0, 'missing_days': []}
     sent_left = opt.limit
     now = dt.datetime.now(TZ)
 
+    if opt.send_queued:
+        send_queued(con, roster, stats, opt.limit)
+        export_ledger(con)
+        days = [d for d in days if load_day(d.isoformat()) is not None] or days
+        return daily_notify(con, opt, days, label, stats)
+
+    import analyze
     for day in [d.isoformat() for d in days]:
         rows = load_day(day)
         if rows is None:
@@ -521,9 +694,25 @@ def main():
         stats['total'] += len(rows)
         if not opt.dry_run:
             store_reviews(con, rows, day)
-        cands = [r for r in rows if float(r.get('星级') or 0) <= STAR_CHECK]
+            parts = analyze.extract_rows(con, rows, day) if MID_MODE != 'todo' else {}
+        else:
+            parts = {}
+        fs_ids = set()
+        for r in rows:
+            codes = (analyze.codes_of(parts.get(str(r['评价ID']))) if parts
+                     else kbmod.detect_types(str(r.get('评价内容') or '')))
+            if set(codes) & analyze.FOOD_SAFETY:
+                fs_ids.add(str(r['评价ID']))
+        if MID_MODE == 'todo':
+            cands = [r for r in rows if float(r.get('星级') or 0) <= STAR_CHECK]
+        else:
+            cands = [r for r in rows if float(r.get('星级') or 0) <= STAR_MUST or str(r['评价ID']) in fs_ids]
+            stats['weekly'] += sum(1 for r in rows if STAR_MUST < float(r.get('星级') or 0) <= STAR_CHECK
+                                   and str(r['评价ID']) not in fs_ids
+                                   and any(not c.startswith('H') for c in analyze.codes_of(parts.get(str(r['评价ID'])))))
         stats['candidates'] += len(cands)
-        log(f'{day}：{len(rows)} 条评价，{len(cands)} 条进入 AI 判断（{STAR_CHECK} 星及以下）')
+        log(f'{day}：{len(rows)} 条评价，{len(cands)} 条发待办'
+            + (f'（{STAR_MUST:g} 星及以下 + 食品安全）' if MID_MODE != 'todo' else f'（{STAR_CHECK} 星及以下由 AI 判断）'))
 
         for r in sorted(cands, key=lambda x: float(x.get('星级') or 0)):
             rid = str(r['评价ID'])
@@ -539,6 +728,11 @@ def main():
                 if 'API Key' in str(e) or 'HTTP 401' in str(e) or 'HTTP 403' in str(e):
                     raise
                 continue
+            urgent = rid in fs_ids or res['category'] == '食品安全'
+            if urgent and res['category'] != '食品安全':
+                res['category'] = '食品安全'
+                res['categories'] = ['食品安全'] + [c for c in res['categories'] if c != '食品安全']
+                res['severity'], res['escalate'] = '高', True
             if res['category'] == NO_ACTION:
                 stats['no_action'] += 1
                 if not opt.dry_run and not old:
@@ -554,13 +748,13 @@ def main():
             stats['appeal'] += res['appeal']
             stats['escalate'] += res['escalate']
             ddl = deadline_for(res['categories'], now)
-            info, who = who_for(r['门店'], roster)
+            info, who = who_for(r['门店'], roster, res['category'], r.get('门店ID', ''))
             case = {**res, 'deadline_dt': ddl, 'evidence': evidence_for(res['categories'])}
 
             if opt.dry_run:
                 case['case_id'] = '预览'
                 title, text, _ = build_message(case, r, roster)
-                print('\n' + '─' * 60 + '\n' + text)
+                print('\n' + '─' * 60 + ('\n【下午 14:00 发送】' if not urgent and MID_MODE != 'todo' else '') + '\n' + text)
                 continue
 
             fields = (r['门店'], r['平台'], r['星级'], r.get('评价时间'), r.get('评价内容'), res['category'],
@@ -575,6 +769,8 @@ def main():
                     appeal_reason=?, escalate=?, deadline=?, status=?, assignee=?, mode=?, appeal_status=?,
                     ai_model=?, ai_raw=? WHERE review_id=?""", fields + (rid,))
                 case_id = old['case_id']
+                con.execute('UPDATE cases SET sent_at=NULL, created_at=? WHERE case_id=?',
+                            (now.isoformat(timespec='seconds'), case_id))
             else:
                 cur = con.execute("""INSERT INTO cases(store, platform, star, review_time, content, category,
                     categories, severity, summary, actions, evidence, reply_text, appeal, appeal_reason,
@@ -585,55 +781,67 @@ def main():
             con.execute('UPDATE cases SET kb_refs=?, kb_gaps=? WHERE case_id=?',
                         (','.join(res['kb_refs']), res['kb_gaps'], case_id))
             con.commit()
-            case['case_id'] = case_id
 
+            if opt.queue and not urgent:
+                stats['queued'] += 1
+                log(f'  · #{case_id} {store_label(r)} {r["星级"]}星 → {res["category"]}：已排队，下午发送')
+                continue
             if sent_left <= 0:
                 log(f'  · #{case_id} 已记入台账，本次发送数量已达上限 {opt.limit}，未发送')
                 continue
-            title, text, info = build_message(case, r, roster)
-            try:
-                to = send_case(title, text, info)
-                con.execute('UPDATE cases SET sent_at=?, sent_to=? WHERE case_id=?',
-                            (dt.datetime.now(TZ).isoformat(timespec='seconds'), to, case_id))
-                con.commit()
-                stats['sent'] += 1
+            if send_one(con, case_id, roster, stats):
                 sent_left -= 1
-                log(f'  ✓ #{case_id} {store_label(r)} {r["星级"]}星 → {res["category"]}（{res["severity"]}）已发送')
-                time.sleep(3.5 if CHANNEL == 'group' else 1.2)
-            except Exception as e:
-                stats['failed'] += 1
-                log(f'  ✗ #{case_id} 发送失败：{e}')
+                if urgent:
+                    food_safety_notice(con, case_id, analyze.codes_of(parts.get(rid)))
 
     if opt.dry_run:
-        log(f'预览结束：{stats["handled"]} 条需处理，{stats["no_action"]} 条 4–4.5 星无需处理。未发送，未写数据库。')
+        log(f'预览结束：{stats["handled"]} 条需处理，{stats["no_action"]} 条无需处理'
+            + (f'，{stats["weekly"]} 条 4–4.5 星小问题进周报' if MID_MODE != 'todo' else '') + '。未发送。')
         return
-    n_ledger = export_ledger(con)
-    log(f'✓ 完成：需处理 {stats["handled"]} 条，已发送 {stats["sent"]} 条，'
-        f'4–4.5 星无需处理 {stats["no_action"]} 条，跳过已处理 {stats["skipped_dup"]} 条，失败 {stats["failed"]} 条')
-    log(f'  执行台账：{LEDGER_CSV}（共 {n_ledger} 条）')
-
-    if not opt.no_notify and (stats['total'] or stats['missing_days']):
-        txt = day_summary(con, days, label)
-        if stats['missing_days']:
-            txt += f"\n\n⚠ 缺少评价文件：{'、'.join(stats['missing_days'])}"
-        if MODE != 'live':
-            txt += ('\n\n> 测试模式：没有 @ 店长' if CHANNEL == 'group'
-                    else '\n\n> 测试模式：差评消息只私聊发给了管理员，没有发给店长')
+    if MID_MODE != 'todo':
         try:
-            import tracker
-            txt += '\n\n' + tracker.exec_section(con)
-            if tracker.supervise_send('中差评处理汇总', txt):
-                return
+            import escalate
+            n = escalate.run(con)
+            if n:
+                log(f'累计升级：发出 {n} 条')
         except Exception as e:
-            log('执行情况统计或发监督群失败：', e)
-        if CHANNEL == 'group':
-            try:
-                group_send('中差评处理汇总', txt)
-            except Exception as e:
-                log('汇总发群失败：', e)
-                rb.ding('中差评处理汇总', txt)
-        else:
+            log('累计升级检查失败：', e)
+    n_ledger = export_ledger(con)
+    log(f'✓ 完成：需处理 {stats["handled"]} 条，已发送 {stats["sent"]} 条'
+        + (f'，排队下午发 {stats["queued"]} 条' if opt.queue else '')
+        + (f'，4–4.5 星小问题进周报 {stats["weekly"]} 条' if MID_MODE != 'todo' else
+           f'，4–4.5 星无需处理 {stats["no_action"]} 条')
+        + f'，跳过已处理 {stats["skipped_dup"]} 条，失败 {stats["failed"]} 条')
+    log(f'  执行台账：{LEDGER_CSV}（共 {n_ledger} 条）')
+    if opt.queue:
+        return              # 汇总等下午发完再发
+    daily_notify(con, opt, days, label, stats)
+
+
+def daily_notify(con, opt, days, label, stats):
+    if opt.no_notify or not (stats['total'] or stats['missing_days'] or opt.send_queued):
+        return
+    txt = summary_text(con, days, label)
+    if stats['missing_days']:
+        txt += f"\n\n⚠ 缺少评价文件：{'、'.join(stats['missing_days'])}"
+    if MODE != 'live':
+        txt += ('\n\n> 测试模式：没有 @ 店长' if CHANNEL == 'group'
+                else '\n\n> 测试模式：差评消息只私聊发给了管理员，没有发给店长')
+    try:
+        import tracker
+        txt += '\n\n' + tracker.exec_section(con)
+        if tracker.supervise_send('中差评处理汇总', txt):
+            return
+    except Exception as e:
+        log('执行情况统计或发监督群失败：', e)
+    if CHANNEL == 'group':
+        try:
+            group_send('中差评处理汇总', txt)
+        except Exception as e:
+            log('汇总发群失败：', e)
             rb.ding('中差评处理汇总', txt)
+    else:
+        rb.ding('中差评处理汇总', txt)
 
 
 def run():

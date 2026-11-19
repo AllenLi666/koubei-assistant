@@ -63,7 +63,7 @@ def main():
     check('K002' not in K.load(tmp / 'kb2.xlsx').by_id, '审核“删”的条目不再使用')
 
     print('== 2. 派发时引用知识库')
-    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py'):
+    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py'):
         shutil.copy(ROOT / 'server' / f, tmp / f)
     make_fixtures(tmp)
     shutil.copy(tmp / 'kb.xlsx', tmp / 'config' / '知识库.xlsx')
@@ -73,7 +73,7 @@ def main():
     log.write_text('')
     (tmp / '.env').write_text('\n'.join([
         'DINGTALK_APP_KEY=dingkey', 'DINGTALK_APP_SECRET=dingsecret', 'DINGTALK_NOTIFY_MOBILES=13800000000',
-        'DASHSCOPE_API_KEY=sk-test', 'DISPATCH_MODE=test', 'DISPATCH_CHANNEL=private', '']), encoding='utf-8')
+        'DASHSCOPE_API_KEY=sk-test', 'MID_REVIEW_MODE=todo', 'DISPATCH_MODE=test', 'DISPATCH_CHANNEL=private', '']), encoding='utf-8')
     env = {**os.environ, 'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1', 'DINGTALK_API_BASE': base,
            'DINGTALK_OAPI_BASE': base, 'DASHSCOPE_BASE_URL': f'{base}/compatible-mode/v1'}
     mock = subprocess.Popen([sys.executable, str(ROOT / 'tests' / 'mock_server.py'), str(port), str(tmp), str(log)])

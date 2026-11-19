@@ -54,7 +54,7 @@ print(json.dumps(out, ensure_ascii=False, default=str))
 
 def main():
     tmp = Path(tempfile.mkdtemp(prefix='koubei-track-'))
-    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py'):
+    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py'):
         shutil.copy(ROOT / 'server' / f, tmp / f)
     (tmp / 'driver.py').write_text(DRIVER, encoding='utf-8')
     make_fixtures(tmp)
@@ -64,8 +64,8 @@ def main():
     ws = wb.worksheets[0]
     for r in range(3, 10):
         if ws.cell(r, 4).value == '大树餐厅（合生汇店）':
-            ws.cell(r, 9).value, ws.cell(r, 10).value = '周经理', '13811112222'
-            ws.cell(r, 11).value, ws.cell(r, 12).value = '吴区总', '13800000000'
+            ws.cell(r, 11).value, ws.cell(r, 12).value = '周经理', '13811112222'
+            ws.cell(r, 13).value, ws.cell(r, 14).value = '吴区总', '13800000000'
     wb.save(tmp / 'config' / '门店人员名单.xlsx')
 
     port = free_port()
@@ -75,7 +75,7 @@ def main():
     (tmp / '.env').write_text('\n'.join([
         'DINGTALK_APP_KEY=dingkey', 'DINGTALK_APP_SECRET=dingsecret',
         'DINGTALK_NOTIFY_MOBILES=13800000000', 'DINGTALK_REVIEWER_MOBILES=',
-        'DASHSCOPE_API_KEY=sk-test', 'DISPATCH_MODE=test', 'DISPATCH_CHANNEL=private', 'STORE_ROSTER=',
+        'DASHSCOPE_API_KEY=sk-test', 'MID_REVIEW_MODE=todo', 'DISPATCH_MODE=test', 'DISPATCH_CHANNEL=private', 'STORE_ROSTER=',
         'QUIET_HOURS=0,0', 'TRACK_SINCE=2000-01-01', '']), encoding='utf-8')
     env = {**os.environ, 'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost',
            'DINGTALK_API_BASE': base, 'DINGTALK_OAPI_BASE': base, 'DASHSCOPE_BASE_URL': f'{base}/compatible-mode/v1'}

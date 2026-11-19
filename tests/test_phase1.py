@@ -82,7 +82,7 @@ def run(tmp, env, *args):
 
 def main():
     tmp = Path(tempfile.mkdtemp(prefix='koubei-test-'))
-    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py'):
+    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py'):
         shutil.copy(ROOT / 'server' / f, tmp / f)
     make_fixtures(tmp)
     port = free_port()
@@ -92,7 +92,7 @@ def main():
     (tmp / '.env').write_text('\n'.join([
         'DINGTALK_APP_KEY=dingkey', 'DINGTALK_APP_SECRET=dingsecret',
         'DINGTALK_NOTIFY_MOBILES=13800000000', 'DINGTALK_LOGIN_MOBILES=',
-        'DASHSCOPE_API_KEY=sk-test', 'DISPATCH_MODE=test', 'STORE_ROSTER=',
+        'DASHSCOPE_API_KEY=sk-test', 'MID_REVIEW_MODE=todo', 'DISPATCH_MODE=test', 'STORE_ROSTER=',
         f'DINGTALK_GROUP_WEBHOOK={base}/robot/send?access_token=abc', 'DINGTALK_GROUP_SECRET=SECtest123', '']),
         encoding='utf-8')
     env = {**os.environ, 'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost',

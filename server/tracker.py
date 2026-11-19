@@ -88,8 +88,10 @@ def reviewers():
     return REVIEWER_MOBILES or admins()
 
 
-def roster_info(store):
-    return p1.load_roster().get(p1.norm(store)) or {}
+def roster_info(case):
+    """按差评对应门店的美团 ID 找人员（同名门店不混）。"""
+    r = con_().execute('SELECT store_id FROM reviews WHERE review_id=?', (case['review_id'],)).fetchone()
+    return p1.roster_get(p1.load_roster(), case['store'], r[0] if r else '') or {}
 
 
 def store_label(con, case):
@@ -369,7 +371,7 @@ def handle_group(con, mobile, nick, conv_id, text):
         return f'#{case["case_id"]} 已经验收过了'
     if case['status'] in OPEN:
         return f'#{case["case_id"]} 店长还没有提交执行情况（当前：{case["status"]}），暂不能验收'
-    info = roster_info(case['store'])
+    info = roster_info(case)
     label = store_label(con, case)
     if action in ('通过', '合格'):
         con.execute("UPDATE cases SET status='已验收', reviewer=?, reviewed_at=?, review_note=? WHERE case_id=?",
@@ -450,7 +452,7 @@ def tick(force=False):
     for c in rows:
         ddl = parse_dt(c['deadline'])
         hours = (now() - ddl).total_seconds() / 3600
-        info = roster_info(c['store'])
+        info = roster_info(c)
         label = store_label(con, c)
         mgr = f'{label}店长 {info.get("manager", "")}'.strip()
         lvl = c['escalation_level'] or 0
