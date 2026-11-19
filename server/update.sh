@@ -30,7 +30,8 @@ if systemctl list-unit-files 2>/dev/null | grep -q koubei-listener; then
   echo "== 重启执行追踪服务"; sudo systemctl restart koubei-listener
 fi
 echo ""
-echo "✓ 更新完成。下一步："
-echo "  1) nano .env   在 DASHSCOPE_API_KEY= 后面填阿里云百炼的 API Key"
-echo "  2) ./process.sh --date 2026-11-09 --dry-run   先预览，不发送"
-echo "  3) ./process.sh --date 2026-11-09 --limit 5   发 5 条到你的钉钉看效果"
+echo "✓ 更新完成。常用验证命令（在 ~/review-bot 下）："
+echo "  ./process.sh --date 11-18 --queue          模拟早上：只发食品安全，其余排队"
+echo "  ./process.sh --date 11-18 --send-queued    模拟下午：发排队的待办 + 汇总"
+echo "  ./report.sh 全部 --print                    预览上周的三类周报（不发送）"
+grep -q "^DASHSCOPE_API_KEY=." .env || echo "  ⚠ .env 里 DASHSCOPE_API_KEY 还没填（阿里云百炼 API Key）"
