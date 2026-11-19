@@ -34,9 +34,9 @@ def category_of(code):
 HQ_CODES = {'B10', 'G1', 'F2', 'F4', 'G2'}
 FOOD_SAFETY = {'A1', 'A2', 'A3'}
 
-PROMPT = """你是连锁粤菜品牌“大树餐厅”的顾客评价分析员。下面是一批大众点评/美团评价（各种星级都有），请逐条找出：
-1. 问题：顾客明确抱怨的每一个问题，从问题清单选编码；一条评价可以有多个问题，没有就空数组。
-2. 表扬：顾客明确夸奖的点（被点名的员工、某道菜、服务、环境），没有就空数组。
+PROMPT = """你是连锁粤菜品牌“大树餐厅”的顾客评价分析员。用户会给你一批大众点评/美团评价（各种星级都有），请逐条找出：
+1. 问题：顾客明确抱怨的每一个问题，从问题清单里选编码。
+2. 表扬：顾客明确夸奖的点（被点名的员工、某道菜、服务、环境）。
 
 问题清单（编码 大类/问题）：
 {plist}
@@ -44,13 +44,17 @@ PROMPT = """你是连锁粤菜品牌“大树餐厅”的顾客评价分析员�
 规则：
 - 份量少归 B10，觉得贵/不值归 G1，菜凉归 B11；菜里吃出头发、虫等归 A1，吃后不舒服归 A2，环境里看到虫归 E4。
 - 空调太热太冷、通风、异味归 F2；装修、灯光、设施损坏归 F4；团购券、套餐内容归 G2。
-- 只有低分或情绪、看不出具体问题，选 H2；自称没来过、辱骂、与本店无关选 H1。
-- 好评里顺带提到的小问题也要列出（如“炒饭有点咸”），问题和表扬可以同时存在。
-- 菜品写顾客原话里的菜名；员工写顾客原话里的称呼（如“小王”“穿黑衣服的经理”），没有就空。
-- 描述不超过 20 个字，只写评价里有的内容，不编造。
+- 只有低分或情绪、看不出具体问题，写 H2；自称没来过、辱骂、与本店无关写 H1。
+- 好评里顺带提到的小问题也要写（如“炒饭有点咸”），问题和表扬可以同时有。
+- 只写评价里有的内容，不编造。
 
-只输出 JSON：{{"结果":[{{"id":"评价ID","问题":[{{"编码":"B1","菜品":"蜜汁叉烧","描述":"叉烧偏咸"}}],
-"表扬":[{{"对象":"员工","名称":"小王","描述":"主动送毯子"}}]}}]}}，每条评价一项，id 原样返回。对象只能是：员工、菜品、服务、环境。"""
+输出格式（一定要照做）：
+- “问题”写成一行文字：编码|菜品|描述，多个问题用；隔开。没有菜品就空着，例如：B1|叉烧|叉烧偏咸；C1||上菜慢
+- “表扬”写成一行文字：对象|名称|描述，对象只能是 员工、菜品、服务、环境，多个用；隔开，例如：员工|小王|主动送毯子；菜品|咖喱面包鸡|好吃
+- 没有问题或没有表扬，就写空字符串 ""，不要写 null。
+- 每条评价都要输出一项，id 原样返回。
+
+只输出 JSON：{{"结果":[{{"id":"评价ID","问题":"B1|叉烧|叉烧偏咸；C1||上菜慢","表扬":"员工|小王|主动送毯子"}}]}}"""
 
 
 def ensure_tables(con):
@@ -100,7 +104,11 @@ def parse_result(txt):
         if not rid:
             continue
         probs = []
-        for q in _pick(x, '问题', 'issues', 'problems', '问题点') or []:
+        qs = _pick(x, '问题', 'issues', 'problems', '问题点') or []
+        if isinstance(qs, str):
+            qs = [{'编码': (t.split('|') + ['', ''])[0], '菜品': (t.split('|') + ['', ''])[1],
+                   '描述': '|'.join(t.split('|')[2:])} for t in re.split(r'[；;\n]+', qs) if t.strip()]
+        for q in qs:
             raw = q if isinstance(q, str) else json.dumps(q, ensure_ascii=False)
             code_src = q if isinstance(q, str) else str(_pick(q, '编码', 'code', '问题编码', '类型', '问题') or raw)
             mm = CODE_RX.search(code_src) or CODE_RX.search(raw)
@@ -111,7 +119,11 @@ def parse_result(txt):
             det = '' if isinstance(q, str) else str(_pick(q, '描述', 'detail', '说明', 'desc') or '')
             probs.append({'code': c, 'dish': dish[:20], 'detail': det[:40]})
         prs = []
-        for p in _pick(x, '表扬', 'praises', 'praise', '好评') or []:
+        ps = _pick(x, '表扬', 'praises', 'praise', '好评') or []
+        if isinstance(ps, str):
+            ps = [{'对象': (t.split('|') + ['', ''])[0], '名称': (t.split('|') + ['', ''])[1],
+                   '描述': '|'.join(t.split('|')[2:]) or t} for t in re.split(r'[；;\n]+', ps) if t.strip()]
+        for p in ps:
             if isinstance(p, str):
                 p = {'描述': p}
             tgt = str(_pick(p, '对象', 'target', '类型') or '')
@@ -126,8 +138,9 @@ def parse_result(txt):
 
 def _call(items):
     plist = '\n'.join(f'{c} {b}/{s}' for c, (b, s) in CODES.items())
-    user = json.dumps([{'id': str(r['评价ID']), '星级': r.get('星级'), '评价': str(r.get('评价内容') or '')[:600]}
-                       for r in items], ensure_ascii=False)
+    user = ('请分析下面这些评价，按要求的格式输出 JSON：\n'
+            + json.dumps([{'id': str(r['评价ID']), '星级': r.get('星级'), '评价': str(r.get('评价内容') or '')[:600]}
+                          for r in items], ensure_ascii=False))
     body = {'model': p1.AI_MODEL, 'temperature': 0.1, 'response_format': {'type': 'json_object'},
             'messages': [{'role': 'system', 'content': PROMPT.format(plist=plist)},
                          {'role': 'user', 'content': user}]}
@@ -144,6 +157,16 @@ def _call(items):
                 raise RuntimeError('AI 回答里没有找到评价结果：' + txt[:200])
             low = [r for r in items if float(r.get('星级') or 5) <= 3.5 and str(r['评价ID']) in out]
             if len(low) >= 3 and not any(out[str(r['评价ID'])]['issues'] for r in low):
+                if len(items) > 1 and attempt == 0:          # 一批全空：逐条再试
+                    one = {}
+                    for r in items:
+                        try:
+                            o, _ = _call([r])
+                            one.update(o)
+                        except Exception:
+                            pass
+                    if any(v['issues'] for v in one.values()):
+                        return one, txt
                 raise RuntimeError('低分评价一个问题都没认出来，可能是 AI 回答格式不对：' + txt[:300])
             return out, txt
         except Exception as e:
@@ -229,6 +252,9 @@ if __name__ == '__main__':
     if sys.argv[1] == '调试':
         rows = [r for r in (p1.load_day(day) or []) if str(r.get('评价内容') or '').strip()]
         rows = sorted(rows, key=lambda r: float(r.get('星级') or 5))[:5]
+        print('==== 发给 AI 的评价（每条前 60 字）====')
+        for r in rows:
+            print(f"  {r['评价ID']} {r.get('星级')}星：{str(r.get('评价内容') or '')[:60]}")
         out, txt = None, ''
         try:
             out, txt = _call(rows)

@@ -77,7 +77,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({'data': {'data': {'total': len(allr), 'feedbacks': page}}}), 'application/json')
         if u.path == '/compatible-mode/v1/chat/completions':
             assert self.headers.get('Authorization') == 'Bearer sk-test'
-            b = json.loads(body); rv = json.JSONDecoder().raw_decode(b['messages'][1]['content'])[0]
+            b = json.loads(body); _c = b['messages'][1]['content']; _i = min([i for i in (_c.find('{'), _c.find('[')) if i >= 0] or [0]); rv = json.JSONDecoder().raw_decode(_c[_i:])[0]
             sysmsg = b['messages'][0]['content']
             if '决策建议' in sysmsg:     # 创始人周报：决策建议
                 STATE['advice_calls'] = STATE.get('advice_calls', 0) + 1
