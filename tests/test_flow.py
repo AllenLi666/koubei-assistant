@@ -125,6 +125,11 @@ def main():
         check(len(msgs()) == n_before, '重复运行不重复发食品安全、不重复升级')
         check(db().execute('SELECT COUNT(*) FROM issues').fetchone()[0] == n_iss, '已拆分的评价不重复调用 AI')
 
+        con = db()     # 模拟升级前旧规则单条发出的 4 星“无需处理”以外的旧单
+        rid = con.execute("SELECT review_id FROM reviews WHERE star=4 AND content LIKE '%环境很好%'").fetchone()[0]
+        con.execute("INSERT INTO cases(review_id, store, star, category, status, sent_at, created_at) VALUES "
+                    "(?, '大树餐厅（静安大悦城店）', 4, '出品', '待处理', '2026-11-10T09:30:00', '2026-11-10T09:30:00')", (rid,))
+        con.commit()
         print('== 3. 下午：发排队的待办 + 汇总')
         p = run('phase1.py', '--date', '2026-11-09', '--send-queued')
         con = db()
@@ -134,6 +139,10 @@ def main():
         summ = [x for x in m if x['title'] == '中差评处理汇总']
         t = summ[-1]['text'] if summ else ''
         check('进周报' in t and '核对' in t and '已发待办' in t, '汇总新格式：已发待办、进周报、核对')
+        zc = int(t.split('中差评：')[1].split('条')[0]) if '中差评：' in t else -1
+        yf = int(t.split('已发待办：')[1].split('条')[0]) if '已发待办：' in t else -1
+        check(0 <= yf <= zc, f'已发待办（{yf}）不超过中差评（{zc}）')
+        check('按旧规则单条发出' in t, '旧规则发出的单另行说明')
         tot = int(t.split('总评价：')[1].split('条')[0]) if '总评价：' in t else -1
         check(tot == 14, f'总评价 14 条（实际 {tot}）')
         cases = [x for x in m if '【差评待处理】' in (x['text'] or '')]

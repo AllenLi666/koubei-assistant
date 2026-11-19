@@ -546,7 +546,10 @@ def summary_text(con, days, label, title='中差评处理汇总'):
     cat_txt = '，'.join(f'{k}{v}' for k, v in sorted(cats.items(), key=lambda x: -x[1]))
     if '食品安全' not in cats:
         cat_txt = (cat_txt + '，' if cat_txt else '') + '食品安全0'
-    handled = [c for c in cases.values() if c['status'] != NO_ACTION]
+    all_handled = [c for c in cases.values() if c['status'] != NO_ACTION]
+    scope = low_ids | mid_issue | fs_mid
+    handled = [c for c in all_handled if c['review_id'] in scope]       # 只统计属于中差评的待办
+    legacy = len(all_handled) - len(handled)                            # 旧规则下单条发出的 4–4.5 星（无具体问题）
     sent = sum(1 for c in handled if c['sent_at'])
     queued = sum(1 for c in handled if not c['sent_at'])
     appeal = sum(1 for c in handled if c['appeal'])
@@ -567,6 +570,8 @@ def summary_text(con, days, label, title='中差评处理汇总'):
     ]
     if fs_mid:
         lines.append(f'其中 4 星以上涉及食品安全 {len(fs_mid)} 条，已按食品安全立即发出')
+    if legacy:
+        lines.append(f'另有 {legacy} 条 4–4.5 星是按旧规则单条发出的（升级到新流程之前），不计入上面的统计')
     if get_kb() and handled:
         cited = sum(1 for c in handled if (c['kb_refs'] or ''))
         gaps = sum(c['kb_gaps'] or 0 for c in handled)
