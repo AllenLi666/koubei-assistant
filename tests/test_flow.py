@@ -143,6 +143,8 @@ def main():
         yf = int(t.split('已发待办：')[1].split('条')[0]) if '已发待办：' in t else -1
         check(0 <= yf <= zc, f'已发待办（{yf}）不超过中差评（{zc}）')
         check('按旧规则单条发出' in t, '旧规则发出的单另行说明')
+        zb = int(t.split('进周报：')[1].split('条')[0]) if '进周报：' in t else -1
+        check(zb == 3, f'进周报 3 条（4–4.5 星有问题且没单条发过的；实际 {zb}）')
         tot = int(t.split('总评价：')[1].split('条')[0]) if '总评价：' in t else -1
         check(tot == 14, f'总评价 14 条（实际 {tot}）')
         cases = [x for x in m if '【差评待处理】' in (x['text'] or '')]

@@ -508,12 +508,13 @@ def tick(force=False):
 
 def exec_section(con):
     """每日汇总里的“执行情况”段落。"""
+    since = track_since(con)
     cnt = dict(con.execute("SELECT status, COUNT(*) FROM cases WHERE status != ? AND sent_at IS NOT NULL "
-                           "GROUP BY status", (p1.NO_ACTION,)).fetchall())
+                           "AND sent_at >= ? GROUP BY status", (p1.NO_ACTION, since)).fetchall())
     overdue = con.execute("SELECT * FROM cases WHERE status IN ('待处理','已退回') AND sent_at IS NOT NULL "
                           "AND deadline < ? AND sent_at >= ? ORDER BY deadline",
-                          (now().isoformat(timespec='minutes'), track_since(con))).fetchall()
-    lines = ['**执行情况（截至现在，全部已派发的）**',
+                          (now().isoformat(timespec='minutes'), since)).fetchall()
+    lines = [f'**执行情况（{since[5:10].replace("-", "/")} 开始追踪后派发的）**',
              f'待处理{cnt.get("待处理", 0)}条，已提交待验收{cnt.get("已提交", 0)}条，'
              f'已验收{cnt.get("已验收", 0)}条，已退回待重做{cnt.get("已退回", 0)}条，逾期未办{len(overdue)}条']
     if overdue:

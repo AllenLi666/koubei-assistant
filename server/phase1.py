@@ -550,6 +550,7 @@ def summary_text(con, days, label, title='中差评处理汇总'):
     scope = low_ids | mid_issue | fs_mid
     handled = [c for c in all_handled if c['review_id'] in scope]       # 只统计属于中差评的待办
     legacy = len(all_handled) - len(handled)                            # 旧规则下单条发出的 4–4.5 星（无具体问题）
+    weekly = len(mid_issue - {c['review_id'] for c in all_handled})     # 没有单条发过待办的，才是进周报的
     sent = sum(1 for c in handled if c['sent_at'])
     queued = sum(1 for c in handled if not c['sent_at'])
     appeal = sum(1 for c in handled if c['appeal'])
@@ -557,7 +558,6 @@ def summary_text(con, days, label, title='中差评处理汇总'):
     h = len(low_ids) + len(mid_issue)
     lo = f'{STAR_MUST:g}'
     mid_name = f'{STAR_MUST + 0.5:g}星-{STAR_CHECK:g}星'
-    weekly = len(mid_issue - set(cases))
     lines = [
         f'### {title} {label}',
         f'门店数：{stores}家，总评价：{total}条，中差评：{h}条，已发待办：{sent}条'
