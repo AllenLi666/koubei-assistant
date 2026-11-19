@@ -183,8 +183,13 @@ def extract_rows(con, rows, day, batch=20):
     done = {r[0] for r in con.execute('SELECT review_id FROM review_ai')}
     todo = [r for r in rows if str(r['评价ID']) not in done and str(r.get('评价内容') or '').strip()]
     now = p1.dt.datetime.now(p1.TZ).isoformat(timespec='seconds')
+    nb = (len(todo) + batch - 1) // batch
+    if nb > 1:
+        p1.log(f'  AI 拆分：{len(todo)} 条评价，分 {nb} 批，每批约半分钟')
     for i in range(0, len(todo), batch):
         part = todo[i:i + batch]
+        if nb > 1:
+            p1.log(f'  AI 拆分进度 {i // batch + 1}/{nb} 批')
         try:
             res, raw = _call(part)
         except Exception as e:
