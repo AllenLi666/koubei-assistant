@@ -55,7 +55,7 @@ PROMPT = """你是连锁粤菜品牌“大树餐厅”的顾客评价分析员�
 
 def ensure_tables(con):
     con.executescript("""
-    CREATE TABLE IF NOT EXISTS review_ai(review_id TEXT PRIMARY KEY, done_at TEXT, raw TEXT);
+    CREATE TABLE IF NOT EXISTS review_ai(review_id TEXT PRIMARY KEY, done_at TEXT, raw TEXT, ai_text TEXT);
     CREATE TABLE IF NOT EXISTS issues(
       id INTEGER PRIMARY KEY AUTOINCREMENT, review_id TEXT, review_date TEXT, store_id TEXT, store TEXT,
       star REAL, code TEXT, category TEXT, dish TEXT, detail TEXT, hq INTEGER);
@@ -65,7 +65,63 @@ def ensure_tables(con):
       star REAL, target TEXT, name TEXT, detail TEXT);
     CREATE INDEX IF NOT EXISTS ix_praises_date ON praises(review_date);
     """)
+    if 'ai_text' not in {r[1] for r in con.execute('PRAGMA table_info(review_ai)')}:
+        con.execute('ALTER TABLE review_ai ADD COLUMN ai_text TEXT')
     con.commit()
+
+
+CODE_RX = re.compile(r'(?<![A-Za-z0-9])([A-Ha-h]\d{1,2})(?!\d)')
+TARGET_MAP = [('员工', ('员工', '服务员', '店员', '经理', '店长', '小哥', '小姐姐')), ('菜品', ('菜', 'dish', '饮', '甜点', '甜品')),
+              ('环境', ('环境', '装修', '氛围', '位置')), ('服务', ('服务',))]
+
+
+def _pick(d, *keys):
+    for k in keys:
+        if isinstance(d, dict) and d.get(k) not in (None, ''):
+            return d[k]
+    return ''
+
+
+def parse_result(txt):
+    """把 AI 的回答解析成 {评价ID: {'issues': [...], 'praises': [...]}}。兼容常见的几种写法。"""
+    m = re.search(r'[\[{].*[\]}]', txt, re.S)
+    data = json.loads(m.group(0) if m else txt)
+    items = data
+    if isinstance(data, dict):
+        items = next((data[k] for k in ('结果', 'results', 'result', 'data', '评价') if isinstance(data.get(k), list)),
+                     None)
+        if items is None:
+            items = next((v for v in data.values() if isinstance(v, list)), [])
+    out = {}
+    for x in items or []:
+        if not isinstance(x, dict):
+            continue
+        rid = str(_pick(x, 'id', 'ID', '评价ID', 'review_id'))
+        if not rid:
+            continue
+        probs = []
+        for q in _pick(x, '问题', 'issues', 'problems', '问题点') or []:
+            raw = q if isinstance(q, str) else json.dumps(q, ensure_ascii=False)
+            code_src = q if isinstance(q, str) else str(_pick(q, '编码', 'code', '问题编码', '类型', '问题') or raw)
+            mm = CODE_RX.search(code_src) or CODE_RX.search(raw)
+            c = mm.group(1).upper() if mm else ''
+            if c not in CODES:
+                continue
+            dish = '' if isinstance(q, str) else str(_pick(q, '菜品', 'dish', '菜名') or '')
+            det = '' if isinstance(q, str) else str(_pick(q, '描述', 'detail', '说明', 'desc') or '')
+            probs.append({'code': c, 'dish': dish[:20], 'detail': det[:40]})
+        prs = []
+        for p in _pick(x, '表扬', 'praises', 'praise', '好评') or []:
+            if isinstance(p, str):
+                p = {'描述': p}
+            tgt = str(_pick(p, '对象', 'target', '类型') or '')
+            name = str(_pick(p, '名称', 'name', '对象名称') or '')
+            det = str(_pick(p, '描述', 'detail', '内容', '说明') or '')
+            if tgt not in ('员工', '菜品', '服务', '环境'):
+                tgt = next((t for t, kws in TARGET_MAP if any(k in tgt + name + det for k in kws)), '服务')
+            prs.append({'target': tgt, 'name': name[:20], 'detail': det[:40]})
+        out[rid] = {'issues': probs, 'praises': prs}
+    return out
 
 
 def _call(items):
@@ -83,22 +139,12 @@ def _call(items):
                                                   'Authorization': f'Bearer {p1.AI_KEY}'})
             with urllib.request.urlopen(req, timeout=120) as r:
                 txt = json.loads(r.read().decode())['choices'][0]['message']['content']
-            m = re.search(r'\{.*\}', txt, re.S)
-            out = {}
-            for x in json.loads(m.group(0))['结果']:
-                probs = []
-                for q in x.get('问题') or []:
-                    q = q if isinstance(q, dict) else {'编码': str(q)}
-                    c = str(q.get('编码') or '').strip().upper()
-                    if c in CODES:
-                        probs.append({'code': c, 'dish': str(q.get('菜品') or '')[:20],
-                                      'detail': str(q.get('描述') or '')[:40]})
-                prs = []
-                for p in x.get('表扬') or []:
-                    if isinstance(p, dict) and p.get('对象') in ('员工', '菜品', '服务', '环境'):
-                        prs.append({'target': p['对象'], 'name': str(p.get('名称') or '')[:20],
-                                    'detail': str(p.get('描述') or '')[:40]})
-                out[str(x.get('id'))] = {'issues': probs, 'praises': prs}
+            out = parse_result(txt)
+            if items and not out:
+                raise RuntimeError('AI 回答里没有找到评价结果：' + txt[:200])
+            low = [r for r in items if float(r.get('星级') or 5) <= 3.5 and str(r['评价ID']) in out]
+            if len(low) >= 3 and not any(out[str(r['评价ID'])]['issues'] for r in low):
+                raise RuntimeError('低分评价一个问题都没认出来，可能是 AI 回答格式不对：' + txt[:300])
             return out, txt
         except Exception as e:
             last = e
@@ -140,8 +186,8 @@ def extract_rows(con, rows, day, batch=20):
                 con.execute('INSERT INTO praises(review_id, review_date, store_id, store, star, target, name, detail) '
                             'VALUES (?,?,?,?,?,?,?,?)', (rid, day, str(r.get('门店ID') or ''), r['门店'],
                                                        r.get('星级'), p['target'], p['name'], p['detail']))
-            con.execute('INSERT OR REPLACE INTO review_ai(review_id, done_at, raw) VALUES (?,?,?)',
-                        (rid, now, json.dumps(x, ensure_ascii=False)))
+            con.execute('INSERT OR REPLACE INTO review_ai(review_id, done_at, raw, ai_text) VALUES (?,?,?,?)',
+                        (rid, now, json.dumps(x, ensure_ascii=False), raw[:4000]))
         con.commit()
     out = {}
     q = ','.join('?' * len(rows)) or "''"
@@ -154,3 +200,41 @@ def extract_rows(con, rows, day, batch=20):
 
 def codes_of(x):
     return [q['code'] for q in (x or {}).get('issues', [])]
+
+
+def redo_day(con, day):
+    """删除某天的拆分结果并重新拆分。"""
+    ensure_tables(con)
+    rows = p1.load_day(day)
+    if rows is None:
+        raise SystemExit(f'没有 {day} 的评价文件')
+    ids = [str(r['评价ID']) for r in rows]
+    q = ','.join('?' * len(ids))
+    for t in ('issues', 'praises', 'review_ai'):
+        con.execute(f'DELETE FROM {t} WHERE review_id IN ({q})', ids)
+    con.commit()
+    extract_rows(con, rows, day)
+    n_i = con.execute(f'SELECT COUNT(*) FROM issues WHERE review_id IN ({q})', ids).fetchone()[0]
+    n_p = con.execute(f'SELECT COUNT(*) FROM praises WHERE review_id IN ({q})', ids).fetchone()[0]
+    print(f'{day}：{len(rows)} 条评价，问题点 {n_i} 个，表扬 {n_p} 个')
+
+
+if __name__ == '__main__':
+    import sys
+    if len(sys.argv) < 3 or sys.argv[1] not in ('调试', '重新拆分'):
+        print('用法：./analyze.sh 调试 2026-11-18      看 AI 对 5 条评价的原始回答\n'
+              '      ./analyze.sh 重新拆分 2026-11-18  删除那天的拆分结果，重新拆分')
+        raise SystemExit(0)
+    day = p1.rb.resolve_range(sys.argv[2])[0][0].isoformat()
+    if sys.argv[1] == '调试':
+        rows = [r for r in (p1.load_day(day) or []) if str(r.get('评价内容') or '').strip()]
+        rows = sorted(rows, key=lambda r: float(r.get('星级') or 5))[:5]
+        out, txt = None, ''
+        try:
+            out, txt = _call(rows)
+        except Exception as e:
+            print('调用出错：', e)
+        print('==== AI 原始回答（前 3000 字）====\n' + (txt or '')[:3000])
+        print('==== 程序读出来的结果 ====\n' + json.dumps(out, ensure_ascii=False, indent=1)[:3000])
+    else:
+        redo_day(p1.db_connect(), day)
