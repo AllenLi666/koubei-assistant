@@ -80,14 +80,17 @@ def main():
     ws = wb.active
     ws.title = '对比'
     head = ['序号', '门店', '星级', '评价原文', '问题类型', '不用知识库：整改方法', '用知识库：整改方法', '依据的企业标准',
-            '检索到的标准（供参考）', '哪个更好（填 A/B/差不多）', '意见']
+            '不用知识库：回复话术', '用知识库：回复话术', '用知识库：需回传', '检索到的标准（供参考）',
+            '哪个更好（填 A/B/差不多）', '意见']
     ws.append(head)
-    for i, w in enumerate([5, 18, 6, 50, 12, 45, 45, 36, 36, 12, 24], 1):
+    for i, w in enumerate([5, 18, 6, 50, 12, 45, 45, 36, 40, 40, 30, 36, 12, 24], 1):
         ws.column_dimensions[chr(64 + i)].width = w
     for n, (r, a, b, picked, dishes) in enumerate(out, 1):
         num = lambda acts: '\n'.join(f'{k}. {x}' for k, x in enumerate(acts, 1))
         ws.append([n, r['门店'], r['星级'], r['评价内容'][:400], b['category'], num(a['actions']), num(b['actions']),
                    '\n'.join(f'{k} {kb.label(k)}' for k in b['kb_refs']) or '（无）',
+                   a['reply'], f"{b['reply']}\n（{len(b['reply'])}字）" if b['reply'] else '',
+                   kb.evidence(b['kb_refs']) or p1.evidence_for(b['categories']),
                    '\n'.join(f"{e['id']} {e['source']}·{e['title']}" for e in picked)
                    + ('\n菜品：' + '、'.join(d['name'] for d in dishes) if dishes else ''), '', ''])
     yf = PatternFill('solid', fgColor='FFF2CC')
@@ -95,11 +98,11 @@ def main():
         for c in row:
             c.font = Font(name='Arial', bold=c.row == 1)
             c.alignment = Alignment(wrap_text=True, vertical='top')
-            if c.row > 1 and c.column in (10, 11):
+            if c.row > 1 and c.column in (13, 14):
                 c.fill = yf
     ws.freeze_panes = 'E2'
     ws2 = wb.create_sheet('说明')
-    for t in ['A 列 = 不用知识库（原来的做法），B 列 = 用知识库（按大树自己的标准）。',
+    for t in ['A = 不用知识库（原来的做法），B = 用知识库（按大树自己的标准和品牌部要求）。整改方法、回复话术都分 A、B 两列。',
               '请营运或品牌部看“哪个更好”：填 A、B 或 差不多，并在“意见”写原因（比如标准引用错了、太长、店长看不懂）。',
               '“依据的企业标准”是 AI 实际引用的条目；“检索到的标准”是系统找给 AI 的候选条目。',
               '整改方法后面写“（暂无企业标准）”的，说明知识库里还没有这类问题的标准，需要品牌部补充。']:
