@@ -106,6 +106,13 @@ def main():
     check({'B10', 'B3'} <= set(kb.detect_types('量不多，炒菜油放得比较重')), '识别“量不多”“油放得重”')
     import phase1
     check(phase1.clean_reply('关于【牛肉沙拉】偏硬，我们会复核。再次感谢您的宝贵意见。') == '关于牛肉沙拉偏硬，我们会复核。', '回复去掉【】和“宝贵意见”套话')
+    check(phase1.clean_reply('烦请您私信补充【尚缺的必要信息】，方便核查') == '烦请您私信补充相关信息，方便核查', '没替换的“尚缺”占位换成“相关信息”')
+    v = phase1.validate({'类型': '出品', '整改方法': ['厨师长复核［K001］', '店长巡查［K999］']}, {'星级': 2}, {'K001'})
+    check(v['kb_refs'] == ['K001'], '不认 AI 编造的、没给过的编号')
+    check({'B8', 'B6', 'D1'} <= set(kb.detect_types('嚼不烂，距离正宗版还差点意思，服务很差')), '识别“嚼不烂”“差点意思”“服务很差”')
+    K4 = kb.KB([], [{'name': '乳鸽', 'aliases': ['乳鸽']}, {'name': '叉烧', 'aliases': ['叉烧']}])
+    K4.entries = [{'id': 'K1', 'dishes': {'乳鸽'}, 'title': ''}, {'id': 'K2', 'dishes': {'叉烧'}, 'title': ''}]
+    check(K4.complained_first('乳鸽很好吃，叉烧量太少了', K4.dishes) == ['叉烧', '乳鸽'], '量化卡优先给被吐槽的那道菜')
     from openpyxl import load_workbook
     w3 = load_workbook(tmp / 'kb3.xlsx', read_only=True)
     check('回复顾客要求' in w3.sheetnames and K3.by_id['K001']['content'].startswith('菜品有异物'), '回复要求存档，原有条目不变')

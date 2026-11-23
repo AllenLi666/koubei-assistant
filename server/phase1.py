@@ -110,10 +110,11 @@ SYSTEM_PROMPT_TPL = """你是连锁餐饮品牌“大树餐厅”的门店运营
 9. 回复话术（按品牌部要求）：一段写完，通常 80–120 字，问题多时可略超，不加标题、不列清单；统一用“我们”，客气真诚，像门店同事认真回应，不用公文腔和“亲亲”“尊敬的贵宾”“感谢您的宝贵意见”这类套话，不必每条都以“您好”“感谢反馈”开头。
    - 准确写出顾客点名的菜名和具体事件（如“叉烧偏咸”“等菜40分钟”），不笼统改成“体验不佳”；多个问题都要回应，相似的可合并
    - 顾客没说清的菜名、原因、时间、经过不补充，不把顾客的猜测写成查实的事实；顾客已经给的信息不重复问
-   - 措施要具体、对应问题，把内部做法转成顾客听得懂的话，不写“加强管理、提升品质”
+   - 措施要具体、对应问题，把内部做法转成顾客听得懂的话，不写“加强管理、加强培训、提升品质、提升服务质量、持续改进、认真改进”这类空话
    - 不写“已经整改、已经培训、已联系顾客”等没确认的事，用“我们会核查、复核、调整”
    - 不争辩、不责怪顾客，不拿“众口难调”“高峰期太忙”推脱；不要求修改或删除评价，不强行邀请再来消费
    - 只有需要核对订单、食品安全或后续处理时才请顾客私信，只问缺少的必要信息，不要公开手机号；普通口味反馈不加联系邀请
+   - 顾客已经说明现场处理过的（如已重做、已退菜），回复里承认这一点，不再说“会跟进免单或重做”，也不再请顾客补充已经说过的经过
    - 异物、食材异常、吃后不适：先表达关切、说明会核查跟进，不淡化、不擅自判断原因；不出现顾客隐私
 10. 只输出一个 JSON 对象，不要输出其他文字。{kb_rules}
 
@@ -123,7 +124,7 @@ JSON 格式：
 KB_RULES = """
 11. 用户消息后面附有【大树餐厅企业标准】时：整改方法必须优先按这些标准写，每条末尾用全角方括号注明依据的编号，如“……［K023］”；可以直接引用标准里写明的数字、时限和话术（这时不受第 7 条限制），但不能编造标准里没有的数字；每条不超过 60 个字。附有顾客点名菜品的“出品量化卡”时，整改方法要写出卡上和问题直接相关的数字（如份量问题写每份鸡腿肉几块、汤汁多少克；口味问题写关键调料用量），并注明该卡编号；量化卡只用于卡上那道菜，顾客没点名的菜不要套用。
 12. 企业标准里找不到对应内容的整改方法，可以写通用做法，末尾标“［待补充标准］”。负责人优先用标准里写的岗位。
-13. “品牌部·差评处理办法”是品牌部定的处理方式，整改方法优先按它写并注明编号，只引用和顾客实际提到的问题对得上的那几条（顾客夸“态度好”就不要引用“态度差”）。其中“回复顾客参考”是参考写法：按顾客实际情况改写，【】里换成顾客说的具体内容、回复里不出现【】；不照抄参考里的固定句子，不写顾客没提到的问题；顾客说“一点点”“稍微”或整体是好评的，语气相应轻一些，不夸大成严重问题。"""
+13. “品牌部·差评处理办法”是品牌部定的处理方式，整改方法优先按它写并注明编号，只引用和顾客实际提到的问题对得上的那几条（顾客夸“态度好”就不要引用“态度差”）。其中“回复顾客参考”是参考写法：按顾客实际情况改写，【】里换成顾客说的具体内容、回复里不出现【】；不照抄参考里的固定句子，不写顾客没提到的问题；品牌部办法里分情况写的（如异物分“门店加工”和“定制品”），按评价内容选对应的那种，判断不了就写“按实际情况”；顾客说“一点点”“稍微”或整体是好评的，语气相应轻一些，不夸大成严重问题。"""
 SYSTEM_PROMPT = SYSTEM_PROMPT_TPL.replace('{kb_rules}', '')
 
 
@@ -240,8 +241,10 @@ def ai_classify(review, use_kb=True):
     user_text = json.dumps(user, ensure_ascii=False)
     system = SYSTEM_PROMPT
     kb = get_kb() if use_kb else None
+    allowed = None
     if kb:
-        block, _ = kb.prompt_block(str(review.get('评价内容') or ''))
+        block, picked = kb.prompt_block(str(review.get('评价内容') or ''))
+        allowed = {e['id'] for e in picked}
         if block:
             system = SYSTEM_PROMPT_TPL.replace('{kb_rules}', KB_RULES)
             user_text += '\n\n' + block
@@ -259,7 +262,7 @@ def ai_classify(review, use_kb=True):
             text = res['choices'][0]['message']['content']
             m = re.search(r'\{.*\}', text, re.S)
             data = json.loads(m.group(0) if m else text)
-            return validate(data, review), text
+            return validate(data, review, allowed), text
         except urllib.error.HTTPError as e:
             last = f'HTTP {e.code} {e.read().decode(errors="ignore")[:200]}'
             if e.code in (400, 401, 403):
@@ -272,12 +275,13 @@ def ai_classify(review, use_kb=True):
 
 def clean_reply(s):
     """回复话术兜底：去掉没替换的【】括号；品牌部明确不让用的“感谢您的宝贵意见”换成平常说法。"""
+    s = re.sub(r'【?尚缺的[^】，。；]{0,12}】?', '相关信息', s)     # 参考话术里没替换的占位
     s = re.sub(r'【([^】]{1,30})】', r'\1', s).strip()
     s = re.sub(r'再次感谢您的宝贵意见[。！!]?$', '', s).strip()
     return s.replace('感谢您的宝贵意见', '感谢您的反馈')
 
 
-def validate(d, review):
+def validate(d, review, allowed=None):
     star = float(review.get('星级') or 0)
     cat = str(d.get('类型') or '').strip()
     cats = [c for c in (d.get('所有类型') or []) if c in CATEGORIES]
@@ -294,7 +298,8 @@ def validate(d, review):
         if '待补充标准' in tags:
             gaps += 1
             a += '（暂无企业标准）'
-        refs += [t for t in tags if t != '待补充标准' and t not in refs]
+        # 只认这次真正给了 AI 的编号（AI 偶尔会编一个没给过的编号）
+        refs += [t for t in tags if t != '待补充标准' and t not in refs and (allowed is None or t in allowed)]
         actions.append(a)
     sev = d.get('严重程度') if d.get('严重程度') in ('高', '中', '低') else '中'
     if cat == '食品安全':

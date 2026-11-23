@@ -32,18 +32,18 @@ TYPES = {
 REVIEW_RX = {
     'A1': r'头发|异物|毛发|钢丝|塑料片|指甲|吃出.{0,4}(头发|虫|毛|异物|钢丝|塑料|石子|沙子|东西)|菜里.{0,6}(虫|毛|钉)|苍蝇|小虫',
     'A2': r'拉肚子|腹泻|肚子疼|吃坏|呕吐|食物中毒|不舒服',
-    'A3': r'不新鲜|变质|馊|发臭|臭了|异味|怪味|腥|隔夜|酸了',
+    'A3': r'不新鲜|变质|馊|发臭|臭了|异味|怪味|腥|隔夜|酸了|剩的|剩菜|回锅',
     'B1': r'咸', 'B2': r'甜|齁', 'B3': r'油腻|太油|好油|腻|油.{0,4}(重|大|多)|比较油|有点油|偏油', 'B4': r'淡|没味|寡淡|平淡|没有味道',
-    'B5': r'难吃|不好吃|味道一般|很一般|普通|踩雷|失望|味道差|不咋',
-    'B6': r'不正宗|不地道|四不像|不像粤菜|融合',
-    'B7': r'太辣|好辣|太酸|好酸|苦|单一', 'B8': r'柴|太老|好老|很老|硬|嚼不动|咬不动',
+    'B5': r'难吃|不好吃|味道一般|很一般|普通|踩雷|失望|味道差|不咋|中规中矩|没什么特色|没有特色',
+    'B6': r'不正宗|不地道|四不像|不像粤菜|融合|不够正宗|正宗.{0,6}差|差点意思|粤菜.{0,10}(不|没|到不了|差)',
+    'B7': r'太辣|好辣|太酸|好酸|苦|单一', 'B8': r'柴|太老|好老|很老|硬|嚼不动|咬不动|嚼不烂|咬不烂|太韧|有点韧',
     'B9': r'口感|软塌|不脆|不酥|没熟|夹生|生的|糊了|焦', 'B10': r'份量|分量|量少|量太少|量很少|太少|就几块|没几块|几片|量不多|量有点少|量偏少|量.{0,4}再大|量.{0,3}小|不够吃|吃不饱',
     'B11': r'凉|冷了|不热|温的|不烫', 'B12': r'卖相|摆盘|图片|照片不符|不一样',
     'B13': r'品质|用料|预制|料理包|劣质|冷冻|速冻|以前',
     'C1': r'上菜.{0,4}慢|出餐.{0,4}慢|上得.{0,3}慢|上菜.{0,4}(久|半天)|等了.{0,8}(分钟|小时|半天|很久)|半天才|催了|等菜|很久才上',
     'C2': r'上错|漏上|没上|少上|顺序|主食.{0,6}先上|甜品.{0,6}先上', 'C3': r'售罄|估清|没有了|卖完|沽清',
     'C4': r'排队|等位|叫号|排号|等了.{0,4}(桌|位)',
-    'D1': r'态度|不耐烦|脸色|白眼|冷漠|凶|不理|爱答不理|敷衍|没礼貌',
+    'D1': r'态度|不耐烦|脸色|白眼|冷漠|凶|不理|爱答不理|敷衍|没礼貌|服务.{0,4}(很差|太差|差劲|最差|不好|糟糕)',
     'D2': r'没人理|没人管|叫.{0,4}(半天|没人|不来)|找不到服务员|响应|无人|招手|喊了',
     'D3': r'下错|洒|弄错|忘了|漏单|搞错|打翻|记错', 'D4': r'催促|赶人|翻台|推销|打扰|催我们|赶我们',
     'D5': r'投诉|经理|店长|处理|推诿|解决|说法|道歉',
@@ -110,7 +110,7 @@ class KB:
                                'info': '；'.join(x for x in (g('分类'), g('标签'), g('菜品介绍'), g('状态')) if x)})
         return cls(entries, dishes, primary)
 
-    def match_dishes(self, text, limit=3):
+    def match_dishes(self, text, limit=5):
         out = []
         for d in self.dishes:
             if any(a and a in (text or '') for a in d['aliases']):
@@ -118,7 +118,7 @@ class KB:
         out.sort(key=lambda d: -max(len(a) for a in d['aliases'] if a in text))
         return out[:limit]
 
-    def retrieve(self, text, limit=8, max_chars=2600):
+    def retrieve(self, text, limit=10, max_chars=3200):
         """返回 (相关条目列表, 识别到的问题编码, 提到的菜品)。每个问题轮流挑最相关的标准。"""
         codes = detect_types(text)
         dishes = self.match_dishes(text)
@@ -142,7 +142,7 @@ class KB:
                 continue
             per_code[c] = first + [e for _, e in cand if e['id'] not in {x['id'] for x in first}]
         codes = sorted(codes, key=lambda c: (c[0] != 'A', not self.primary.get(c)))   # 食品安全优先
-        cards = self.dish_cards(names) if any(c[0] == 'B' for c in codes) else []    # 出品问题：带上这道菜的量化卡
+        cards = self.dish_cards(self.complained_first(text, dishes)) if any(c[0] == 'B' for c in codes) else []   # 出品问题：带上被吐槽那道菜的量化卡
         picked, seen, total = [], set(), sum(len(e['content']) for e in cards)
         room = limit - len(general) - len(cards)
         first_round = 0
@@ -168,18 +168,31 @@ class KB:
             picked.append({**e, 'content': e['content'][:400]})
         return picked, codes, dishes
 
-    def dish_cards(self, names, limit=2, max_chars=700):
-        """顾客提到的菜的量化卡：先取“出品”那一条（份量、装盘），再取第一个组件（通常是酱汁或腌制）。"""
+    def complained_first(self, text, dishes):
+        """有量化卡的菜排前面；其中提到菜名后 40 字内出现出品问题词的（被吐槽的那道）再优先。"""
+        text = text or ''
+        has_card = {n for e in self.entries for n in e.get('dishes', ())}
+        first = {d['name']: min((text.find(a) for a in d['aliases'] if a and a in text), default=len(text)) for d in dishes}
         out = []
+        for d in dishes:
+            pos = first[d['name']]
+            nxt = min([p for p in first.values() if p > pos] + [pos + 40])   # 到下一道菜被提到为止
+            near = text[pos:min(nxt, pos + 40)]
+            bad = any(_RX[c].search(near) for c in _RX if c[0] == 'B')
+            out.append((d['name'] not in has_card, not bad, pos, d['name']))
+        return [x[-1] for x in sorted(out)]
+
+    def dish_cards(self, names, limit=2, max_chars=700):
+        """顾客提到的菜的量化卡：先给每道菜各取“出品”那一条（份量、装盘），还有空位再补第一个组件（通常是酱汁或腌制）。"""
+        lists = []
         for n in names:
             cards = [e for e in self.entries if n in e.get('dishes', ())]
             cards.sort(key=lambda e: not e['title'].endswith('出品') and e['title'] != f'{n}｜{n}')
-            for e in cards:
-                if len(out) >= limit:
-                    return out
-                cont = e['content'] if len(e['content']) <= max_chars else e['content'][:max_chars] + '……'
-                out.append({**e, 'content': cont})
-        return out
+            if cards:
+                lists.append(cards)
+        order = [c[0] for c in lists] + [x for c in lists for x in c[1:]]
+        return [{**e, 'content': e['content'] if len(e['content']) <= max_chars else e['content'][:max_chars] + '……'}
+                for e in order[:limit]]
 
     def prompt_block(self, text):
         picked, codes, dishes = self.retrieve(text)
@@ -195,7 +208,7 @@ class KB:
         return '\n\n'.join(lines), picked
 
     # 知识库大类 → phase1 的派发类型（用来排除 AI 引错大类的品牌部条目）
-    BIG_TO_CAT = {'食品安全': ('食品安全',), '出品': ('出品',), '上菜与排队': ('上菜与排队',), '服务': ('服务',),
+    BIG_TO_CAT = {'食品安全': ('食品安全', '出品'), '出品': ('出品',), '上菜与排队': ('上菜与排队',), '服务': ('服务',),
                   '卫生': ('卫生与环境',), '环境设施': ('设施', '卫生与环境'), '价格与团购': ('价格与团购',)}
 
     def evidence(self, refs, cats=None):
