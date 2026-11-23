@@ -121,9 +121,9 @@ JSON 格式：
 {"类型": "...", "所有类型": ["..."], "严重程度": "高/中/低", "问题摘要": "一句话，30 字以内",
  "整改方法": ["...", "..."], "回复话术": "...", "需要申诉": false, "申诉理由": "", "需上报": false}"""
 KB_RULES = """
-11. 用户消息后面附有【大树餐厅企业标准】时：整改方法必须优先按这些标准写，每条末尾用全角方括号注明依据的编号，如“……［K023］”；可以直接引用标准里写明的数字、时限和话术（这时不受第 7 条限制），但不能编造标准里没有的数字；每条不超过 60 个字。
+11. 用户消息后面附有【大树餐厅企业标准】时：整改方法必须优先按这些标准写，每条末尾用全角方括号注明依据的编号，如“……［K023］”；可以直接引用标准里写明的数字、时限和话术（这时不受第 7 条限制），但不能编造标准里没有的数字；每条不超过 60 个字。附有顾客点名菜品的“出品量化卡”时，整改方法要写出卡上和问题直接相关的数字（如份量问题写每份鸡腿肉几块、汤汁多少克；口味问题写关键调料用量），并注明该卡编号；量化卡只用于卡上那道菜，顾客没点名的菜不要套用。
 12. 企业标准里找不到对应内容的整改方法，可以写通用做法，末尾标“［待补充标准］”。负责人优先用标准里写的岗位。
-13. “品牌部·差评处理办法”是品牌部定的处理方式，整改方法优先按它写并注明编号；其中“回复顾客参考”是参考写法，按顾客实际情况改写，【】里换成顾客说的具体内容，不要照抄括号。"""
+13. “品牌部·差评处理办法”是品牌部定的处理方式，整改方法优先按它写并注明编号，只引用和顾客实际提到的问题对得上的那几条（顾客夸“态度好”就不要引用“态度差”）。其中“回复顾客参考”是参考写法：按顾客实际情况改写，【】里换成顾客说的具体内容、回复里不出现【】；不照抄参考里的固定句子，不写顾客没提到的问题；顾客说“一点点”“稍微”或整体是好评的，语气相应轻一些，不夸大成严重问题。"""
 SYSTEM_PROMPT = SYSTEM_PROMPT_TPL.replace('{kb_rules}', '')
 
 
@@ -270,6 +270,13 @@ def ai_classify(review, use_kb=True):
     raise RuntimeError(f'AI 分析失败：{last}')
 
 
+def clean_reply(s):
+    """回复话术兜底：去掉没替换的【】括号；品牌部明确不让用的“感谢您的宝贵意见”换成平常说法。"""
+    s = re.sub(r'【([^】]{1,30})】', r'\1', s).strip()
+    s = re.sub(r'再次感谢您的宝贵意见[。！!]?$', '', s).strip()
+    return s.replace('感谢您的宝贵意见', '感谢您的反馈')
+
+
 def validate(d, review):
     star = float(review.get('星级') or 0)
     cat = str(d.get('类型') or '').strip()
@@ -295,7 +302,7 @@ def validate(d, review):
     return {
         'category': cat, 'categories': cats, 'severity': sev,
         'summary': str(d.get('问题摘要') or '')[:60],
-        'actions': actions, 'reply': str(d.get('回复话术') or ''),
+        'actions': actions, 'reply': clean_reply(str(d.get('回复话术') or '')),
         'appeal': bool(d.get('需要申诉')) or cat == '疑似恶意或违规',
         'appeal_reason': str(d.get('申诉理由') or ''),
         'escalate': bool(d.get('需上报')) or cat == '食品安全',
@@ -763,7 +770,7 @@ def main():
             ddl = deadline_for(res['categories'], now)
             info, who = who_for(r['门店'], roster, res['category'], r.get('门店ID', ''))
             kb_now = get_kb()
-            ev = kb_now.evidence(res['kb_refs']) if kb_now else ''        # 品牌部按问题写的“需回传证据”优先
+            ev = kb_now.evidence(res['kb_refs'], res['categories']) if kb_now else ''   # 品牌部按问题写的“需回传证据”优先
             case = {**res, 'deadline_dt': ddl, 'evidence': ev or evidence_for(res['categories'])}
 
             if opt.dry_run:

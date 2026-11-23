@@ -102,6 +102,10 @@ def main():
     check([e['title'] for e in p6][:1] == ['E3 洗手间问题'], '洗手间有了品牌部办法')
     bid = next(e['id'] for e in K3.entries if e['title'] == 'B1 偏咸')
     check(K3.evidence([bid, 'K001']) == '试味记录' and K3.evidence(['K001']) == '', '需回传证据取品牌部写的；没引用就为空')
+    check(K3.evidence([bid], ['服务']) == '' and K3.evidence([bid], ['出品']) == '试味记录', '品牌部条目大类和派发类型对不上时不用它的凭证')
+    check({'B10', 'B3'} <= set(kb.detect_types('量不多，炒菜油放得比较重')), '识别“量不多”“油放得重”')
+    import phase1
+    check(phase1.clean_reply('关于【牛肉沙拉】偏硬，我们会复核。再次感谢您的宝贵意见。') == '关于牛肉沙拉偏硬，我们会复核。', '回复去掉【】和“宝贵意见”套话')
     from openpyxl import load_workbook
     w3 = load_workbook(tmp / 'kb3.xlsx', read_only=True)
     check('回复顾客要求' in w3.sheetnames and K3.by_id['K001']['content'].startswith('菜品有异物'), '回复要求存档，原有条目不变')

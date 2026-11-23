@@ -6,6 +6,7 @@
 用法（在 ~/review-bot 下）：
   ./kb_compare.sh --xlsx ~/评价1-10月.xlsx --sample 30     # 从经营宝导出表随机抽 30 条 3.5 星及以下
   ./kb_compare.sh --date 11-10                             # 用某天已下载的评价（4.5 星及以下）
+  ./kb_compare.sh --date 近14天 --star 3.5 --sample 20     # 只看 3.5 星及以下
 输出：data/知识库对比_<时间>.xlsx
 """
 import argparse
@@ -48,6 +49,7 @@ def main():
     ap.add_argument('--date')
     ap.add_argument('--sample', type=int, default=20)
     ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--star', type=float, help='只取这个星级及以下（如 3.5 = 只看中差评），默认 4.5')
     o = ap.parse_args()
     kb = p1.get_kb()
     if not kb:
@@ -58,7 +60,7 @@ def main():
         days, _ = rb.resolve_range(o.date or '')
         rows = []
         for d in days:
-            rows += [r for r in (p1.load_day(d.isoformat()) or []) if float(r.get('星级') or 0) <= p1.STAR_CHECK
+            rows += [r for r in (p1.load_day(d.isoformat()) or []) if float(r.get('星级') or 0) <= (o.star or p1.STAR_CHECK)
                      and str(r.get('评价内容') or '').strip()]
         rows = rows[:o.sample]
     p1.log(f'对比 {len(rows)} 条差评，每条调用 AI 两次')
@@ -90,7 +92,7 @@ def main():
         ws.append([n, r['门店'], r['星级'], r['评价内容'][:400], b['category'], num(a['actions']), num(b['actions']),
                    '\n'.join(f'{k} {kb.label(k)}' for k in b['kb_refs']) or '（无）',
                    a['reply'], f"{b['reply']}\n（{len(b['reply'])}字）" if b['reply'] else '',
-                   kb.evidence(b['kb_refs']) or p1.evidence_for(b['categories']),
+                   kb.evidence(b['kb_refs'], b['categories']) or p1.evidence_for(b['categories']),
                    '\n'.join(f"{e['id']} {e['source']}·{e['title']}" for e in picked)
                    + ('\n菜品：' + '、'.join(d['name'] for d in dishes) if dishes else ''), '', ''])
     yf = PatternFill('solid', fgColor='FFF2CC')
