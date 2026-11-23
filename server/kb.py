@@ -194,6 +194,19 @@ class KB:
                 lines.append(f"{d['name']}：{d['info']}")
         return '\n\n'.join(lines), picked
 
+    def evidence(self, refs):
+        """AI 引用了品牌部处理办法时，取其中的“需回传证据”（多条去重，用；连接）。没有就返回空。"""
+        out = []
+        for k in refs or []:
+            e = self.by_id.get(k)
+            if not e or not e['source'].startswith('品牌部'):
+                continue
+            m = re.search(r'需回传证据：(.+?)(?=\n回复顾客参考：|\Z)', e['content'], re.S)
+            ev = re.sub(r'\s*\n\s*', ' ', m.group(1)).strip() if m else ''
+            if ev and ev not in out:
+                out.append(ev)
+        return '；'.join(out)
+
     def label(self, kid):
         for e in self.entries:
             if e['id'] == kid:

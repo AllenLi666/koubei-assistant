@@ -100,6 +100,8 @@ def main():
     check(not any(e['source'] == '出品量化卡' for e in p5), '非出品问题不带量化卡')
     p6, _, _ = K3.retrieve('洗手间很臭')
     check([e['title'] for e in p6][:1] == ['E3 洗手间问题'], '洗手间有了品牌部办法')
+    bid = next(e['id'] for e in K3.entries if e['title'] == 'B1 偏咸')
+    check(K3.evidence([bid, 'K001']) == '试味记录' and K3.evidence(['K001']) == '', '需回传证据取品牌部写的；没引用就为空')
     from openpyxl import load_workbook
     w3 = load_workbook(tmp / 'kb3.xlsx', read_only=True)
     check('回复顾客要求' in w3.sheetnames and K3.by_id['K001']['content'].startswith('菜品有异物'), '回复要求存档，原有条目不变')
