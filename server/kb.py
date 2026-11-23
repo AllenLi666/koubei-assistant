@@ -56,7 +56,7 @@ REVIEW_RX = {
 }
 _RX = {k: re.compile(v) for k, v in REVIEW_RX.items()}
 
-SOURCE_RANK = {'四色卡': 0, '神秘顾客': 1, '运营手册': 2, '品牌部': 0}   # 同等相关时优先引用的来源
+SOURCE_RANK = {'四色卡': 0, '神秘顾客': 1, '运营手册': 2, '品牌部': 0, '出品量化卡': 0}   # 同等相关时优先引用的来源
 
 
 def detect_types(text):
@@ -89,8 +89,9 @@ class KB:
                 continue
             content = g('修改后内容') if g('审核') == '改' and g('修改后内容') else g('内容')
             types = set(re.findall(r'\b([A-G]\d{1,2}|ALL)\b', g('适用问题编码')))
+            dish_names = {d for d in re.split(r'[，,、/\s]+', g('适用菜品')) if d}   # 量化卡：只用于这道菜
             entries.append({'id': g('编号'), 'source': g('来源'), 'title': g('标题'), 'content': content,
-                            'types': types, 'role': g('负责岗位')})
+                            'types': types, 'role': g('负责岗位'), 'dishes': dish_names})
         primary = {}
         if '问题对照' in wb.sheetnames:
             for r in list(wb['问题对照'].iter_rows(values_only=True))[1:]:
@@ -127,7 +128,7 @@ class KB:
         for c in list(codes):
             cand = []
             for e in self.entries:
-                if c not in e['types'] or 'ALL' in e['types']:
+                if c not in e['types'] or 'ALL' in e['types'] or e.get('dishes'):
                     continue
                 spec = 1 / max(1, len(e['types'])) ** 0.5            # 专项标准优先于泛泛的条目
                 both = len(e['types'] & set(codes)) - 1              # 同时覆盖其他问题的，加一点
@@ -141,8 +142,10 @@ class KB:
                 continue
             per_code[c] = first + [e for _, e in cand if e['id'] not in {x['id'] for x in first}]
         codes = sorted(codes, key=lambda c: (c[0] != 'A', not self.primary.get(c)))   # 食品安全优先
-        picked, seen, total = [], set(), 0
-        room = limit - len(general)
+        cards = self.dish_cards(names) if any(c[0] == 'B' for c in codes) else []    # 出品问题：带上这道菜的量化卡
+        picked, seen, total = [], set(), sum(len(e['content']) for e in cards)
+        room = limit - len(general) - len(cards)
+        first_round = 0
         while len(picked) < room and any(per_code.values()):
             for c in codes:
                 lst = per_code.get(c) or []
@@ -157,11 +160,26 @@ class KB:
                     cont = cont[:max(120, max_chars - total)] + '……'
                 picked.append({**e, 'content': cont})
                 total += len(cont)
+            first_round = first_round or len(picked)
             if total >= max_chars:
                 break
+        picked[first_round:first_round] = cards       # 每个问题的首选（品牌部处理办法）之后，紧跟量化卡
         for e in general:                                  # 投诉处理流程等通用条目，总是带上
             picked.append({**e, 'content': e['content'][:400]})
         return picked, codes, dishes
+
+    def dish_cards(self, names, limit=2, max_chars=700):
+        """顾客提到的菜的量化卡：先取“出品”那一条（份量、装盘），再取第一个组件（通常是酱汁或腌制）。"""
+        out = []
+        for n in names:
+            cards = [e for e in self.entries if n in e.get('dishes', ())]
+            cards.sort(key=lambda e: not e['title'].endswith('出品') and e['title'] != f'{n}｜{n}')
+            for e in cards:
+                if len(out) >= limit:
+                    return out
+                cont = e['content'] if len(e['content']) <= max_chars else e['content'][:max_chars] + '……'
+                out.append({**e, 'content': cont})
+        return out
 
     def prompt_block(self, text):
         picked, codes, dishes = self.retrieve(text)

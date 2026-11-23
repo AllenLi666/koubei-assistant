@@ -62,6 +62,48 @@ def main():
     make_kb(tmp / 'kb2.xlsx', delete_k002=True)
     check('K002' not in K.load(tmp / 'kb2.xlsx').by_id, '审核“删”的条目不再使用')
 
+    print('== 1b. 品牌部处理办法和量化卡（tools/update_kb.py）')
+    from openpyxl import Workbook
+    mw = Workbook()
+    ws = mw.active
+    ws.title = '问题类型'
+    ws.append(['排名', '编码', '大类', '问题类型', '出现次数', '其中 3.5 星及以下', '占全部评价', '涉及门店数', '典型差评（原文）',
+               '建议操作方法（供参考，可直接采用或修改）', '操作方法（请填写）', '负责岗位（请填写）', '需回传证据（请填写）',
+               '回复顾客参考（请填写）', None])
+    ws.append([1, 'B1', '出品-口味', '偏咸', 1, 1, 0, 1, '', '', '厨师长试味，对照标准，下一份按标准做并试味', '厨师长',
+               '试味记录', '我们会复核下盐量。', '回复要求：一段写完，80—120字'])
+    ws.append([2, 'E3', '卫生', '洗手间问题', 1, 1, 0, 1, '', '', '一般饭店都在商场', None, '', '我们马上和商场反馈。'])
+    mw.save(tmp / 'methods.xlsx')
+    rw = Workbook()
+    ws = rw.active
+    ws.title = '炭烧蜜汁叉烧'
+    for r in [['炭烧蜜汁叉烧量化及制作流程'], ['产品名称', '叉烧腌制'], ['原材料及量化', '叉烧肉', '17.5千克'],
+              [None, '盐', '100克'], ['制作过程', '1.抓拌均匀'], ['产品名称', '炭烧蜜汁叉烧出品'],
+              ['原材料及量化', '叉烧肉', '200克'], ['制作过程', '1.切厚度1厘米的片']]:
+        ws.append(r)
+    rw.save(tmp / 'recipes.xlsx')
+    upd = [sys.executable, str(ROOT / 'tools' / 'update_kb.py'), '--kb', str(tmp / 'kb.xlsx'), '--methods',
+           str(tmp / 'methods.xlsx'), '--recipes', str(tmp / 'recipes.xlsx'), '-o', str(tmp / 'kb3.xlsx')]
+    r1 = subprocess.run(upd, capture_output=True, text=True)
+    upd[upd.index('--kb') + 1] = str(tmp / 'kb3.xlsx')
+    r2 = subprocess.run(upd, capture_output=True, text=True)
+    check(r1.returncode == 0 and '新增 4 条' in r1.stdout and '新增 0 条，更新 4 条' in r2.stdout,
+          '导入 4 条；重复导入原地更新，编号不变')
+    K3 = kb.KB.load(tmp / 'kb3.xlsx')
+    p3, c3, _ = K3.retrieve('叉烧太咸了')
+    t3 = [e['title'] for e in p3]
+    check(t3[0] == 'B1 偏咸' and '试味记录' in p3[0]['content'], '品牌部处理办法排在首选第一位')
+    check(t3[1] == '炭烧蜜汁叉烧｜炭烧蜜汁叉烧出品' and '炭烧蜜汁叉烧｜叉烧腌制' in t3, '提到这道菜的出品问题时带上量化卡（出品优先）')
+    p4, _, _ = K3.retrieve('乳鸽太咸了')
+    check(not any(e['source'] == '出品量化卡' for e in p4), '没提到的菜不引用它的量化卡')
+    p5, _, _ = K3.retrieve('叉烧里有头发')
+    check(not any(e['source'] == '出品量化卡' for e in p5), '非出品问题不带量化卡')
+    p6, _, _ = K3.retrieve('洗手间很臭')
+    check([e['title'] for e in p6][:1] == ['E3 洗手间问题'], '洗手间有了品牌部办法')
+    from openpyxl import load_workbook
+    w3 = load_workbook(tmp / 'kb3.xlsx', read_only=True)
+    check('回复顾客要求' in w3.sheetnames and K3.by_id['K001']['content'].startswith('菜品有异物'), '回复要求存档，原有条目不变')
+
     print('== 2. 派发时引用知识库')
     for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py'):
         shutil.copy(ROOT / 'server' / f, tmp / f)
