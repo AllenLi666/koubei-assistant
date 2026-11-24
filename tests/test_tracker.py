@@ -54,7 +54,7 @@ print(json.dumps(out, ensure_ascii=False, default=str))
 
 def main():
     tmp = Path(tempfile.mkdtemp(prefix='koubei-track-'))
-    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py'):
+    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py', 'ledger.py'):
         shutil.copy(ROOT / 'server' / f, tmp / f)
     (tmp / 'driver.py').write_text(DRIVER, encoding='utf-8')
     make_fixtures(tmp)

@@ -155,7 +155,9 @@ def db_connect():
     for col, typ in [('submitted_at', 'TEXT'), ('manager_reply', 'TEXT'), ('reply_photos', 'TEXT'),
                      ('reviewer', 'TEXT'), ('reviewed_at', 'TEXT'), ('review_note', 'TEXT'),
                      ('escalation_level', 'INTEGER DEFAULT 0'), ('reminded', 'INTEGER DEFAULT 0'),
-                     ('kb_refs', 'TEXT'), ('kb_gaps', 'INTEGER DEFAULT 0')]:
+                     ('kb_refs', 'TEXT'), ('kb_gaps', 'INTEGER DEFAULT 0'),
+                     ('recur_n', 'INTEGER DEFAULT 0'), ('recur_prev', 'INTEGER'), ('recur_key', 'TEXT'),
+                     ('perf_appeal', 'TEXT'), ('perf_appeal_note', 'TEXT'), ('perf_excluded', 'INTEGER DEFAULT 0')]:
         if col not in have:
             con.execute(f'ALTER TABLE cases ADD COLUMN {col} {typ}')
     con.commit()
@@ -433,8 +435,10 @@ def build_message(case, review, roster):
         lines.append(f"**建议回复顾客**：{case['reply']}")
     if case['escalate']:
         lines.append('**已同时上报区域经理、区域总**')
+    if case.get('recur_line'):
+        lines.append(case['recur_line'])
     if CHANNEL != 'group':
-        lines.append(f"**处理完后，直接在这里回复**：#{case['case_id']} + 执行情况和结果，可以附照片")
+        lines.append(f"**处理完后，直接在这里回复**：#{case['case_id']} 原因：…… 做法：……，再发照片作证据")
     lines.append(f"编号 #{case['case_id']}")
     return f"{name}·{case['category']}", '\n\n'.join(lines), info
 
@@ -667,13 +671,23 @@ def send_one(con, case_id, roster, stats):
     case = case_from_db(c)
     send_at = dt.datetime.now(TZ)
     case['deadline_dt'] = deadline_for(case['categories'], send_at)
+    recur = (1, None, None)
+    try:                                     # 复发：同店同问题 30 天内再次出现
+        import ledger
+        recur = ledger.recurrence(con, c)
+        case['recur_line'] = ledger.recur_line(*recur)
+    except Exception as e:
+        log(f'  复发检查失败：{e}')
     title, text, info = build_message(case, r, roster)
     try:
         to = send_case(title, text, info, case['category'])
-        con.execute('UPDATE cases SET sent_at=?, sent_to=?, deadline=? WHERE case_id=?',
+        con.execute('UPDATE cases SET sent_at=?, sent_to=?, deadline=?, recur_n=?, recur_prev=?, recur_key=? WHERE case_id=?',
                     (send_at.isoformat(timespec='seconds'), to, case['deadline_dt'].isoformat(timespec='minutes'),
-                     case_id))
+                     recur[0], recur[1]['case_id'] if recur[1] is not None else None,
+                     ledger.key_label(recur[2]) if recur[2] else None, case_id))
         con.commit()
+        if recur[0] >= 2:
+            recur_notice(r, case_id, case['recur_line'])
         stats['sent'] += 1
         log(f'  ✓ #{case_id} {store_label(r)} {r["星级"]}星 → {case["category"]}（{case["severity"]}）已发送')
         time.sleep(3.5 if CHANNEL == 'group' else 1.2)
@@ -682,6 +696,18 @@ def send_one(con, case_id, roster, stats):
         stats['failed'] += 1
         log(f'  ✗ #{case_id} 发送失败：{e}')
         return False
+
+
+def recur_notice(r, case_id, line):
+    """复发抄送区域经理（测试模式发管理员）。"""
+    try:
+        import hq
+        content = (r['评价内容'] or '').replace('\n', ' ')[:120]
+        text = (f"### 🔁 复发抄送 · {store_label(r)}\n\n{r['平台']} · {r['星级']} 星 · {r['评价时间']}\n\n> {content}"
+                f"\n\n{line}\n\n已发给门店处理（#{case_id}），请跟进门店为什么没管住。")
+        hq.notify_roles([], f'复发抄送 #{case_id}', text, extra=hq.store_targets(r['门店'], ['区域经理'], r.get('门店ID', '')))
+    except Exception as e:
+        log('  复发抄送失败：', e)
 
 
 def food_safety_notice(con, case_id, codes):

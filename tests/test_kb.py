@@ -123,7 +123,7 @@ def main():
     check('回复顾客要求' in w3.sheetnames and K3.by_id['K001']['content'].startswith('菜品有异物'), '回复要求存档，原有条目不变')
 
     print('== 2. 派发时引用知识库')
-    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py'):
+    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py', 'ledger.py'):
         shutil.copy(ROOT / 'server' / f, tmp / f)
     make_fixtures(tmp)
     shutil.copy(tmp / 'kb.xlsx', tmp / 'config' / '知识库.xlsx')

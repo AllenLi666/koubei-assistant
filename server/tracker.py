@@ -175,12 +175,20 @@ def case_brief(con, c):
 
 # ---------------- 收到消息 ----------------
 HELP_MANAGER = ('**怎么回复差评处理情况**\n\n'
-                '1. 直接回复：#编号 + 执行情况和结果，例如“#379 已核对牛肉沙拉装盘量，偏少的已纠正”\n\n'
+                '1. 直接回复：#编号 原因：…… 做法：……，例如“#379 原因：装盘没称重 做法：已按量化卡称重纠正”\n\n'
                 '2. 照片：先发文字，再直接发照片，会自动归到刚才那条\n\n'
-                '3. 发“待办”查看你还没处理的差评')
+                '3. 发“待办”查看你还没处理的差评\n\n'
+                '4. 对绩效扣分有异议：#编号 绩效申诉 原因，例如“#379 绩效申诉 这位顾客去的是隔壁店”')
 HELP_REVIEWER = ('**监督群可用的指令**（先 @大树口碑助手）\n\n'
                  '- #379 通过\n\n- #379 退回 原因\n\n- #379：查看详情\n\n- 待验收：列出已提交、待验收的\n\n'
+                 '- #379 剔除 原因：这一单不计入门店绩效（处理门店申诉）\n\n- #379 不剔除 原因：驳回门店申诉\n\n'
                  '- 绑定监督群：把当前群设为监督群（只需一次）')
+
+
+def perf_month_locked(con, case):
+    month = (case['sent_at'] or case['created_at'] or '')[:7]
+    r = con.execute("SELECT value FROM kv WHERE key=?", (f'perf_lock:{month}',)).fetchone()
+    return month if r else ''
 
 
 def open_cases_for(con, mobile):
@@ -246,6 +254,24 @@ def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loa
                 return ('请在开头写上编号，例如“#' + str(rows[0]['case_id']) + ' 已处理……”。你的待办：\n\n'
                         + '\n\n'.join(f"- #{r['case_id']} {store_label(con, r)} · {r['category']}" for r in rows[:10]))
         body = text
+
+    # 绩效申诉：#379 绩效申诉 原因（不用单独的“申诉”二字：店长回复“已向平台申诉”是在处理恶意差评）
+    ma = re.match(r'^\s*(?:绩效申诉|扣分申诉)\s*(.*)$', body, re.S) if m else None
+    if ma:
+        reason = ma.group(1).strip(' ，,：:')
+        if not reason:
+            return f'请写上申诉原因，例如“#{case["case_id"]} 绩效申诉 这位顾客去的是隔壁店”'
+        locked_m = perf_month_locked(con, case)
+        if locked_m:
+            return f'{locked_m} 的门店绩效已经定版，#{case["case_id"]} 不能再申诉，如有疑问请联系品牌部'
+        con.execute("UPDATE cases SET perf_appeal='待处理', perf_appeal_note=? WHERE case_id=?", (reason, case['case_id']))
+        con.commit()
+        event(con, case['case_id'], '绩效申诉', f'{sender_nick}({mobile[-4:] if mobile else "?"})', reason)
+        to_supervision(f'#{case["case_id"]} 门店申诉',
+                       f'### #{case["case_id"]} 门店对绩效扣分提出申诉\n\n' + case_brief(con, case)
+                       + f'\n\n**申诉理由**：{reason}\n\n请 @大树口碑助手 回复“#{case["case_id"]} 剔除 原因”'
+                       f'或“#{case["case_id"]} 不剔除 原因”')
+        return f'已收到 #{case["case_id"]} 的申诉，已转给品牌部，处理结果会通知你。'
 
     if case['status'] == '已验收':
         return f'#{case["case_id"]} 已经验收通过，不需要再提交。'
@@ -357,7 +383,7 @@ def handle_group(con, mobile, nick, conv_id, text):
         return f'**待验收 {len(rows)} 条**\n\n' + '\n\n'.join(
             f"- #{r['case_id']} {store_label(con, r)} · {r['category']} · 提交 {r['submitted_at'][5:16].replace('T', ' ')}"
             for r in rows[:20])
-    m = re.match(r'#\s*(\d+)\s*(通过|合格|退回|不合格)?\s*(.*)$', text, re.S)
+    m = re.match(r'#\s*(\d+)\s*(通过|合格|退回|不合格|不剔除|剔除)?\s*(.*)$', text, re.S)
     if not m:
         return HELP_REVIEWER
     case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(m.group(1)),)).fetchone()
@@ -367,6 +393,8 @@ def handle_group(con, mobile, nick, conv_id, text):
     flush_forwards(force=True)
     if not action:
         return detail(con, case)
+    if action in ('剔除', '不剔除'):
+        return handle_exclude(con, case, action, note, nick)
     if action in ('通过', '合格') and case['status'] == '已验收':
         return f'#{case["case_id"]} 已经验收过了'
     if case['status'] in OPEN:
@@ -405,6 +433,26 @@ def handle_group(con, mobile, nick, conv_id, text):
         extra = f'这是第 {n} 次退回，已通知区域总。'
     p1.export_ledger(con)
     return f'#{case["case_id"]} 已退回，已通知店长，新的截止时间 {p1.fmt_dt(ddl)}。{extra}'
+
+
+def handle_exclude(con, case, action, note, nick):
+    """品牌部处理绩效申诉：剔除 = 这一单不计入门店绩效；不剔除 = 驳回申诉。"""
+    if not note:
+        return f'请写上原因，例如“#{case["case_id"]} {action} 顾客去的是隔壁店”'
+    locked_m = perf_month_locked(con, case)
+    if locked_m:
+        return f'{locked_m} 的门店绩效已经定版，不能再改 #{case["case_id"]}'
+    ex = action == '剔除'
+    con.execute('UPDATE cases SET perf_excluded=?, perf_appeal=? WHERE case_id=?',
+                (int(ex), '已剔除' if ex else ('已驳回' if case['perf_appeal'] else ''), case['case_id']))
+    con.commit()
+    event(con, case['case_id'], '绩效剔除' if ex else '申诉驳回', nick, note)
+    info = roster_info(case)
+    label = store_label(con, case)
+    notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 申诉结果',
+                  f'### #{case["case_id"]} 绩效申诉：' + ('已剔除，不计入本店绩效 ✅' if ex else '未通过')
+                  + f'\n\n{label} · {case["category"]}\n\n品牌部意见：{note}', f'{label}店长 {info.get("manager", "")}')
+    return f'#{case["case_id"]} ' + ('已剔除，不计入门店绩效' if ex else '申诉已驳回') + '，已通知店长。'
 
 
 def detail(con, c):

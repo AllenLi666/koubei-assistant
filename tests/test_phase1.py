@@ -82,7 +82,7 @@ def run(tmp, env, *args):
 
 def main():
     tmp = Path(tempfile.mkdtemp(prefix='koubei-test-'))
-    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py'):
+    for f in ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py', 'ledger.py'):
         shutil.copy(ROOT / 'server' / f, tmp / f)
     make_fixtures(tmp)
     port = free_port()

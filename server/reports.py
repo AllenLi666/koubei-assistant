@@ -5,6 +5,8 @@
   运营总周报   运营总、品牌部；各区域总收自己区域   默认周一发   整体统计、门店排行和趋势、好在哪差在哪、需关注门店、升级、执行情况、营运指标
   创始人周报   创始人、合伙人、品牌部   默认周一发   大盘、食安和舆情风险、宏观问题和决策建议、定价份量、行业趋势
   知识库待补清单 品牌总、运营总     默认周一发   上周差评里知识库还没有处理办法的地方（见 kb_gaps.py），下周一前交回
+  门店问题台账 品牌部、品牌总、运营总 默认周一发 从上线起每单的问题、回传、验收、复发（Excel，见 ledger.py）
+  门店绩效     品牌部、品牌总、运营总；每家店长收自己的   每月 1 日发初版，4 日定版（--final）
 
 用法：
   ./report.sh 门店周报
@@ -26,6 +28,7 @@ import phase1 as p1  # noqa: E402
 import analyze  # noqa: E402
 import hq  # noqa: E402
 import kb_gaps  # noqa: E402
+import ledger  # noqa: E402
 
 REPORT_DIR = p1.DATA_DIR / 'reports'
 RISK_RX = re.compile(r'12315|12345|市场监管|食药监|曝光|报警|媒体|记者|律师|起诉|抖音|小红书|微博|发网上')
@@ -369,19 +372,109 @@ def send_kb_gaps(con, days, label, dry):
     return n
 
 
+# ---------------- 门店问题台账、门店绩效 ----------------
+LEDGER_ROLES = ['品牌部', '品牌总', '运营总']
+
+
+def send_ledger(con, days, label, dry):
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    today = dt.datetime.now(p1.TZ).date()
+    path = REPORT_DIR / f'门店问题台账_{today:%Y%m%d}.xlsx'
+    rows = ledger.write_ledger(con, path, f'{today.month}月{today.day}日')
+    month = today.strftime('%Y-%m')
+    m = [r for r in rows if r['派发时间'][:7] == month]
+    rec = [r for r in m if r['_recur_n'] >= 2]
+    stores = defaultdict(int)
+    for r in rec:
+        stores[r['门店']] += 1
+    text = (f'#### 门店问题台账（截至 {today.month}月{today.day}日）\n\n'
+            f'本月派单 {len(m)} 单：通过 {sum(r["结果"] == "通过" for r in m)}，待验收 {sum(r["结果"] == "待验收" for r in m)}，'
+            f'逾期未回传 {sum(r["结果"] == "逾期未回传" for r in m)}，复发 {len(rec)} 单'
+            + (('\n\n**复发较多的门店**：' + '、'.join(f'{s} {n} 次' for s, n in sorted(stores.items(), key=lambda x: -x[1])[:5]))
+               if stores else '')
+            + f'\n\n累计 {len(rows)} 单，明细、门店汇总、复发清单见表格：{path.name}')
+    save('门店问题台账', label, text)
+    if dry:
+        print(text + f'\n\n表格：{path}')
+        return 0
+    hq.notify_roles(LEDGER_ROLES, '门店问题台账', text)
+    hq.send_file_roles(LEDGER_ROLES, path)
+    return 1
+
+
+def send_perf(con, month, final, dry):
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    if final and not dry:
+        ledger.lock(con, month)
+    tag = '定版' if final else '初版'
+    path = REPORT_DIR / f'门店绩效_{month}_{tag}.xlsx'
+    out, details = ledger.write_perf(con, month, path, final)
+    d1 = ledger.month_days(month)[1]
+    due_d = d1 + dt.timedelta(days=ledger.APPEAL_DAYS)              # 申诉截止：次月 3 日（含）
+    lock_d = due_d + dt.timedelta(days=1)
+    due = f'{due_d.month}月{due_d.day}日'
+    ranked = sorted([o for o in out if o.get('排名')], key=lambda o: o['排名'])
+    lines = [f'#### 门店口碑绩效 {month}（{tag}）', f'参与排名 {len(ranked)} 家，样本不足只看执行分 {len(out) - len(ranked)} 家']
+    if ranked:
+        lines.append('**前 3**：' + '、'.join(f"{o['门店']} {o['总分']}" for o in ranked[:3]))
+        lines.append('**后 3**：' + '、'.join(f"{o['门店']} {o['总分']}" for o in ranked[-3:]))
+    fs = [o for o in out if o['食品安全']]
+    if fs:
+        lines.append('**有食品安全问题**：' + '、'.join(f"{o['门店']} {o['食品安全']} 次" for o in fs))
+    pend = con.execute("SELECT COUNT(*) FROM cases WHERE perf_appeal='待处理' AND substr(sent_at,1,7)=?", (month,)).fetchone()[0]
+    lines.append(f'已锁定，不再接受申诉。' if final else
+                 f'门店可在 **{due}（含）前** 申诉；目前待处理申诉 {pend} 条。{lock_d.month}月{lock_d.day}日自动定版，'
+                 f'也可以处理完后手动执行 `./report.sh 门店绩效 --final`。')
+    lines.append(f'表格：{path.name}（权重和扣分为建议值，待品牌确认）')
+    text = '\n\n'.join(lines)
+    save(f'门店绩效_{tag}', month, text)
+    if dry:
+        print(text + f'\n\n表格：{path}')
+        return 0
+    hq.notify_roles(LEDGER_ROLES, f'门店绩效 {month} {tag}', text)
+    hq.send_file_roles(LEDGER_ROLES, path)
+    if final:
+        return 1
+    # 初版：每家店长收到自己的扣分明细，可以申诉
+    texts = {o['门店']: ledger.store_perf_text(o, details, month, due) for o in out if o['派单'] or o['门店责任差评']}
+    if p1.MODE != 'live':
+        if texts:
+            sample = max(out, key=lambda o: o['派单'])['门店']
+            p1.rb.DT.markdown('本店口碑绩效（示例）', f'> 测试模式：正式上线后每家店发给店长。这里只发一家作示例。\n\n'
+                              + texts.get(sample, next(iter(texts.values()))))
+        return 1
+    n = 1
+    for o in out:
+        if o['门店'] not in texts:
+            continue
+        mobiles = [m for _, m in hq.store_targets(o['门店'].split('·')[-1], ['店长'], o['门店键']) if m]
+        if mobiles:
+            p1.rb.DT.markdown('本店口碑绩效', texts[o['门店']], mobiles=mobiles)
+            n += 1
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('kind', choices=['门店周报', '运营总周报', '创始人周报', '知识库待补清单', '全部'])
+    ap.add_argument('kind', choices=['门店周报', '运营总周报', '创始人周报', '知识库待补清单', '门店问题台账', '门店绩效', '全部'])
+    ap.add_argument('--month', help='门店绩效的月份，如 2026-11；默认上个月')
+    ap.add_argument('--final', action='store_true', help='门店绩效定版：锁定后不再接受申诉')
     ap.add_argument('--week', help='那一周的周一，如 2026-11-09；默认上一周')
     ap.add_argument('--print', dest='dry', action='store_true', help='只打印，不发送')
     o = ap.parse_args()
     con = p1.db_connect()
     analyze.ensure_tables(con)
     days, label = week_range(o.week)
+    if o.kind == '门店绩效':
+        today = dt.datetime.now(p1.TZ).date()
+        month = o.month or (today.replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')
+        n = send_perf(con, month, o.final, o.dry)
+        p1.log(f'门店绩效（{month}，{"定版" if o.final else "初版"}）：发出 {n} 条，已保存到 {REPORT_DIR}')
+        return
     kinds = ['运营总周报', '创始人周报', '门店周报'] if o.kind == '全部' else [o.kind]
     for k in kinds:
         f = {'门店周报': send_store_reports, '运营总周报': send_ops_report, '创始人周报': send_founder_report,
-             '知识库待补清单': send_kb_gaps}[k]
+             '知识库待补清单': send_kb_gaps, '门店问题台账': send_ledger}[k]
         n = f(con, days, label, o.dry)
         p1.log(f'{k}（{label}）：发出 {n} 条，已保存到 {REPORT_DIR}')
 
