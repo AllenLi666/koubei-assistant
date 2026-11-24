@@ -103,14 +103,14 @@ SYSTEM_PROMPT_TPL = """你是连锁餐饮品牌“大树餐厅”的门店运营
    - 卫生与环境：餐具、桌面、地面、洗手间、异味、虫鼠（菜里吃出虫或异物归食品安全）
    - 设施：座椅、空调、灯光、桌子大小、停车等硬件
 4. 疑似恶意或违规：人身攻击或辱骂员工、自称没来过、内容与本店不符（提到本店没有的菜或服务）、疑似同行或刷评、广告引流。此时“需要申诉”为 true，并写明申诉理由（对应平台规则：不实内容、恶意攻击、与消费无关等）。疑似恶意的评价同样要给出回复话术，语气平和、只陈述事实、不争辩。
-5. 食品安全（异物、吃坏肚子、食材变质）、员工冲突、人身安全：严重程度“高”，“需上报”为 true。
+5. 食品安全（异物、吃坏肚子、食材变质、肉禽类没熟或带血发粉）、员工冲突、人身安全：严重程度“高”，“需上报”为 true；评价里同时有口味等其他问题时，主类型仍填“食品安全”。
 6. 整改方法 2–3 条（4 星及以上最多 2 条），每条不超过 40 个字，写清楚谁做、什么时候、查什么或改什么、怎么证明。角色用：店长、厨师长、前厅主管、服务员。禁止“加强管理”“提高意识”这类空话。
 7. 不编造门店没有给出的东西：不写具体的克重、温度、时长、尺寸、分数、时间段等数字标准（需要时写“按门店出品标准核对”“按门店现行流程”）；不编造制度、表格、SOP 的名称；不写采购、维修已经安排好；不假设平台有某个功能。
 8. 不替门店做标准以外的承诺：整改方法和回复话术里不出现赠送、折扣、优惠、免单、退款、补偿和赔偿金额。只有附带的企业标准里明确写了的处理（如异物“店长当场致歉、免单或重做”）可以照写；写进回复时用“我们会跟进免单或重做的处理”这类按情况处理的说法，不写成无条件承诺，不写具体金额和期限。
-9. 回复话术（按品牌部要求）：一段写完，通常 80–120 字，问题多时可略超，不加标题、不列清单；统一用“我们”，客气真诚，像门店同事认真回应，不用公文腔和“亲亲”“尊敬的贵宾”“感谢您的宝贵意见”这类套话，不必每条都以“您好”“感谢反馈”开头。
+9. 回复话术（按品牌部要求）：一段写完，80–120 字，最多不超过 130 字，不加标题、不列清单；问题多时挑顾客最在意的两三件点名，措施合并成一两句，不把整改方法逐条复述给顾客；统一用“我们”，客气真诚，像门店同事认真回应，不用公文腔和“亲亲”“尊敬的贵宾”“感谢您的宝贵意见”这类套话，不必每条都以“您好”“感谢反馈”开头。
    - 准确写出顾客点名的菜名和具体事件（如“叉烧偏咸”“等菜40分钟”），不笼统改成“体验不佳”；多个问题都要回应，相似的可合并
    - 顾客没说清的菜名、原因、时间、经过不补充，不把顾客的猜测写成查实的事实；顾客已经给的信息不重复问
-   - 措施要具体、对应问题，把内部做法转成顾客听得懂的话，不写“加强管理、加强培训、提升品质、提升服务质量、持续改进、认真改进”这类空话
+   - 措施要具体、对应问题，把内部做法转成顾客听得懂的话，不写“加强管理、加强培训、加强在岗管理、提升品质、提升服务质量、持续改进、认真改进、避免类似情况再次发生”这类空话，结尾不用“我们会认真改进”收尾
    - 不写“已经整改、已经培训、已联系顾客”等没确认的事，用“我们会核查、复核、调整”
    - 不争辩、不责怪顾客，不拿“众口难调”“高峰期太忙”推脱；不要求修改或删除评价，不强行邀请再来消费
    - 只有需要核对订单、食品安全或后续处理时才请顾客私信，只问缺少的必要信息，不要公开手机号；普通口味反馈不加联系邀请
@@ -248,6 +248,10 @@ def ai_classify(review, use_kb=True):
         if block:
             system = SYSTEM_PROMPT_TPL.replace('{kb_rules}', KB_RULES)
             user_text += '\n\n' + block
+    done = handled_on_site(str(review.get('评价内容') or ''))
+    if done:
+        user_text += (f'\n\n【顾客说明现场已处理：“{done}”】回复里要承认现场已经处理，不再说“会跟进免单或重做”，'
+                      '也不再请顾客私信补充经过；只说明会继续查原因、怎么防止再发生。')
     body = {'model': AI_MODEL, 'temperature': 0.2, 'response_format': {'type': 'json_object'},
             'messages': [{'role': 'system', 'content': system},
                          {'role': 'user', 'content': user_text}]}
@@ -262,7 +266,10 @@ def ai_classify(review, use_kb=True):
             text = res['choices'][0]['message']['content']
             m = re.search(r'\{.*\}', text, re.S)
             data = json.loads(m.group(0) if m else text)
-            return validate(data, review, allowed), text
+            res_v = validate(data, review, allowed)
+            if len(res_v['reply']) > 135:                       # 超长：再请 AI 压一次，失败就保留原文
+                res_v['reply'] = shorten_reply(res_v['reply']) or res_v['reply']
+            return res_v, text
         except urllib.error.HTTPError as e:
             last = f'HTTP {e.code} {e.read().decode(errors="ignore")[:200]}'
             if e.code in (400, 401, 403):
@@ -273,11 +280,38 @@ def ai_classify(review, use_kb=True):
     raise RuntimeError(f'AI 分析失败：{last}')
 
 
+_HANDLED_RX = re.compile(r'[^，。！？\s]{0,12}(重新做了|重做了|重新上了|重新给.{0,4}做|换了一份|已退菜|退了菜|当场.{0,3}退|给.{0,3}退了|免单了|已经免单)[^，。！？\s]{0,8}')
+
+
+def handled_on_site(text):
+    """顾客自己说现场已经重做、退菜、免单的，返回原文片段。"""
+    m = _HANDLED_RX.search(text or '')
+    return m.group(0) if m else ''
+
+
+def shorten_reply(reply):
+    """回复超过 135 字时，请 AI 压到 120 字以内（意思、菜名、措施不变）。失败返回空串。"""
+    body = {'model': AI_MODEL, 'temperature': 0.2,
+            'messages': [{'role': 'system', 'content': '你是餐厅的点评回复编辑。把下面这段回复压缩到 100–120 字，一段写完：'
+                          '保留顾客提到的菜名和具体问题、保留每项措施的意思和语气，删掉重复和客套，不新增内容。只输出改好的回复。'},
+                         {'role': 'user', 'content': reply}]}
+    try:
+        req = urllib.request.Request(f'{AI_BASE}/chat/completions', data=json.dumps(body).encode(),
+                                     headers={'Content-Type': 'application/json', 'Authorization': f'Bearer {AI_KEY}'})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            out = clean_reply(json.loads(r.read().decode())['choices'][0]['message']['content'].strip().strip('“”"'))
+        return out if 40 <= len(out) < len(reply) else ''
+    except Exception:
+        return ''
+
+
 def clean_reply(s):
     """回复话术兜底：去掉没替换的【】括号；品牌部明确不让用的“感谢您的宝贵意见”换成平常说法。"""
     s = re.sub(r'【?尚缺的[^】，。；]{0,12}】?', '相关信息', s)     # 参考话术里没替换的占位
     s = re.sub(r'【([^】]{1,30})】', r'\1', s).strip()
     s = re.sub(r'再次感谢您的宝贵意见[。！!]?$', '', s).strip()
+    s = re.sub(r'[，,]?\s*我们会(认真|持续)(改进|跟进调整)[。！!]?$', '。', s).strip()     # 套话收尾
+    s = re.sub(r'([。！!])。$', r'\1', s)
     return s.replace('感谢您的宝贵意见', '感谢您的反馈')
 
 
