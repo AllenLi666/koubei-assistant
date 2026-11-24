@@ -30,26 +30,48 @@ def s(v):
 
 
 def from_methods(path):
-    """品牌部填写表 → 每个问题编码一条：操作方法 + 需回传证据 + 回复顾客参考。另返回回复写作要求。"""
+    """品牌部填写表 / 每周知识库待补清单 → 每个问题编码一条：操作方法 + 需回传证据 + 回复顾客参考。
+    返回 (条目, 回复写作要求, 不跟进的项)。
+
+    待补清单（有“缺口类型”列）的规则：
+      处理意见选“不跟进”→ 记进“不跟进”表，以后清单不再列；选“下周再看”或没填操作方法 → 跳过
+      补处理办法 → 这个编码的主办法；办法没覆盖 → 同编码的补充条目（不覆盖原办法，排在原办法后面）
+      新问题 → 处理意见里写了归入的编码（如“归入 A2”）就作为那个编码的补充条目；没写编码的提示出来，不导入
+    """
     from openpyxl import load_workbook
     ws = load_workbook(path, read_only=True, data_only=True)['问题类型']
     rows = list(ws.iter_rows(values_only=True))
     head = [s(h) for h in rows[0]]
 
     def col(prefix):
-        return next(i for i, h in enumerate(head) if h.startswith(prefix))
+        return next((i for i, h in enumerate(head) if h.startswith(prefix)), None)
 
     cc, cn = col('编码'), col('问题类型')
     cm, cr, ce, cp = col('操作方法（请填写'), col('负责岗位'), col('需回传证据'), col('回复顾客参考')
-    entries, guide = [], ''
+    ck, cd, cid = col('缺口类型'), col('处理意见'), col('清单编号')
+    entries, guide, skips = [], '', []
     for r in rows[1:]:
-        g = lambda i: s(r[i]) if i < len(r) else ''
-        code = g(cc)
+        g = lambda i: s(r[i]) if i is not None and i < len(r) else ''
+        code, kind, opinion = g(cc), g(ck), g(cd)
+        for i in range(cp + 1, len(r)):                # 表右侧空表头列里写的回复要求（只写在一行里）
+            if not (head[i] if i < len(head) else '') and s(r[i]) and len(s(r[i])) > len(guide):
+                guide = s(r[i])
+        if kind:                                       # 每周待补清单
+            if '不跟进' in opinion:
+                key = code if kind in ('补处理办法', '办法没覆盖') else re.sub(r'（被吐槽.*$', '', g(cn))
+                skips.append((key, kind, g(cn)))
+                continue
+            if '下周' in opinion or kind == '补量化卡':
+                continue
+            if kind == '新问题':
+                m = re.search(r'[A-G]\d{1,2}', opinion.upper())
+                if not m or m.group(0) not in TYPES:
+                    if g(cm):
+                        print(f'  ⚠ 新问题“{g(cn)}”没写归入哪个编码，没有导入（需要新建问题编码的，请告诉开发加编码）')
+                    continue
+                code = m.group(0)
         if code not in TYPES:
             continue
-        for extra in r[cp + 1:]:                       # 表右侧空表头列里写的回复要求（只写在一行里）
-            if s(extra) and len(s(extra)) > len(guide):
-                guide = s(extra)
         method = re.sub(r'\n{2,}', '\n', g(cm))
         if not method:
             continue
@@ -61,9 +83,14 @@ def from_methods(path):
         note = ''
         if not g(cr) or len(method) < 15:
             note = '品牌部只写了简要说明，具体操作和负责岗位待补充'
-        entries.append({'source': METHOD_SOURCE, 'title': f'{code} {g(cn)}', 'content': '\n'.join(parts),
-                        'types': [code], 'role': g(cr) or '店长', 'dishes': '', 'note': note})
-    return entries, guide
+        supplement = kind in ('办法没覆盖', '新问题')
+        title = f'{code} {g(cn)}'
+        if supplement:                                 # 补充条目单独成条，标题带清单编号，重复导入同一张表原地更新
+            title = f'{code} {TYPES[code][1]}（补充：{g(cn)[:20]}{"，" + g(cid) if g(cid) else ""}）'
+        entries.append({'source': METHOD_SOURCE, 'title': title, 'content': '\n'.join(parts),
+                        'types': [code], 'role': g(cr) or '店长', 'dishes': '', 'note': note,
+                        'supplement': supplement})
+    return entries, guide, skips
 
 
 def from_recipes(path):
@@ -102,7 +129,7 @@ def from_recipes(path):
     return out
 
 
-def merge(kb_path, new_entries, guide, out_path):
+def merge(kb_path, new_entries, guide, out_path, skips=()):
     from openpyxl import load_workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
@@ -153,17 +180,27 @@ def merge(kb_path, new_entries, guide, out_path):
     ws.auto_filter.ref = ws.dimensions
 
     # 问题对照：品牌部的处理办法放在每个问题首选标准的第一位
+    # 补充条目排在原办法后面
+    sup_keys = {(e['source'], e['title']) for e in new_entries if e.get('supplement')}
     wq = wb['问题对照'] if '问题对照' in wb.sheetnames else None
     for row in range(2, wq.max_row + 1 if wq is not None else 2):
         code = s(wq.cell(row, 1).value)
-        kid = next((v for (src, title), v in ids.items() if src == METHOD_SOURCE and title.split(' ')[0] == code), '')
-        if not kid:
+        mine = [(k, v) for k, v in ids.items() if k[0] == METHOD_SOURCE and k[1].split(' ')[0] == code]
+        if not mine:
             continue
         cur = re.findall(r'K\d{3}', s(wq.cell(row, 4).value))
-        if kid not in cur:
-            wq.cell(row, 4, ','.join([kid] + cur))
-            title = next(t for (src, t), v in ids.items() if v == kid)
-            wq.cell(row, 5, '\n'.join(x for x in (f'{kid} {METHOD_SOURCE}·{title}', s(wq.cell(row, 5).value)) if x))
+        names = [x for x in s(wq.cell(row, 5).value).split('\n') if x]
+        for (src, title), kid in sorted(mine, key=lambda x: x[0] in sup_keys):
+            if kid in cur:
+                continue
+            pos = 0
+            if (src, title) in sup_keys:              # 放在已有的品牌部条目后面
+                brand_ids = [k for k in cur if any(n.startswith(f'{k} {METHOD_SOURCE}') for n in names)]
+                pos = cur.index(brand_ids[-1]) + 1 if brand_ids else 0
+            cur.insert(pos, kid)
+            names.insert(min(pos, len(names)), f'{kid} {METHOD_SOURCE}·{title}')
+        wq.cell(row, 4, ','.join(cur))
+        wq.cell(row, 5, '\n'.join(names))
         if '暂无企业标准' in s(wq.cell(row, 6).value):
             wq.cell(row, 6, '只有品牌部处理办法，暂无检查标准')
 
@@ -196,6 +233,24 @@ def merge(kb_path, new_entries, guide, out_path):
         for m in sorted(missing):
             print('  ⚠ 量化卡里的菜在“菜品”表里没有：', m)
 
+    # 不跟进：待补清单里选了“不跟进”的，以后不再列出
+    if skips:
+        if '不跟进' not in wb.sheetnames:
+            wn = wb.create_sheet('不跟进')
+            wn.append(['编码或菜名或关键词', '缺口类型', '说明', '登记日期'])
+            for c in wn[1]:
+                c.font = Font(name='Arial', bold=True)
+            for col, w in zip('ABCD', (20, 12, 40, 12)):
+                wn.column_dimensions[col].width = w
+        wn = wb['不跟进']
+        have = {s(r[0]) for r in wn.iter_rows(values_only=True)}
+        import datetime as _dt
+        for key, kind, desc in skips:
+            if key and key not in have:
+                wn.append([key, kind, desc, _dt.date.today().isoformat()])
+                have.add(key)
+                print(f'  不跟进：{key}（{desc}）')
+
     wi = wb['填写说明'] if '填写说明' in wb.sheetnames else None
     marker = '“适用菜品”列'
     if wi is not None and not any(marker in s(c.value) for c in wi['A']):
@@ -215,9 +270,9 @@ def main():
     ap.add_argument('--recipes')
     ap.add_argument('-o', '--out')
     a = ap.parse_args()
-    entries, guide = [], ''
+    entries, guide, skips = [], '', []
     if a.methods:
-        m, guide = from_methods(a.methods)
+        m, guide, skips = from_methods(a.methods)
         print(f'品牌部处理办法：{len(m)} 条')
         entries += m
     if a.recipes:
@@ -227,7 +282,7 @@ def main():
     out = a.out or a.kb
     if out == a.kb:
         shutil.copy(a.kb, re.sub(r'\.xlsx$', '', a.kb) + '.bak.xlsx')
-    added, updated = merge(a.kb, entries, guide, out)
+    added, updated = merge(a.kb, entries, guide, out, skips)
     print(f'新增 {added} 条，更新 {updated} 条 → {out}')
 
 

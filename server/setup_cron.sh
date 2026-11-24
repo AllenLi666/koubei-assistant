@@ -28,7 +28,7 @@ STORE=$(hm "$(envget STORE_REPORT_TIME | grep . || echo 14:30)") || exit 1
   printf '%s\n' "$current" | sed '/^$/d'
   echo "$MORNING * * * $DIR/daily.sh >/dev/null 2>&1 $TAG 每日评价下载"
   echo "$SEND * * * $DIR/process.sh --send-queued >/dev/null 2>&1 $TAG 下午发待办"
-  echo "$WEEKLY * * 1 $DIR/report.sh 运营总周报 >/dev/null 2>&1; $DIR/report.sh 创始人周报 >/dev/null 2>&1 $TAG 周一周报"
+  echo "$WEEKLY * * 1 $DIR/report.sh 运营总周报 >/dev/null 2>&1; $DIR/report.sh 创始人周报 >/dev/null 2>&1; $DIR/report.sh 知识库待补清单 >/dev/null 2>&1 $TAG 周一周报和知识库待补清单"
   echo "$STORE * * 3 $DIR/report.sh 门店周报 >/dev/null 2>&1 $TAG 周三门店周报"
 } | crontab -
 echo "✓ 已设置定时任务："

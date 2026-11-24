@@ -149,6 +149,25 @@ class DingTalk:
             raise RuntimeError(f'上传二维码图片到钉钉失败：{r}')
         return r['media_id']
 
+    def upload_file(self, path):
+        """上传文件（如 xlsx）到钉钉，返回 media_id，用于发文件消息。"""
+        path = Path(path)
+        boundary = '----rb' + secrets.token_hex(8)
+        fname = urllib.parse.quote(path.name)
+        data = (f'--{boundary}\r\nContent-Disposition: form-data; name="media"; filename="{fname}"; '
+                f"filename*=UTF-8''{fname}\r\nContent-Type: application/octet-stream\r\n\r\n").encode() \
+            + path.read_bytes() + f'\r\n--{boundary}--\r\n'.encode()
+        r = self._req(f'{DT_OAPI}/media/upload?access_token={self.token()}&type=file', data=data,
+                      headers={'Content-Type': f'multipart/form-data; boundary={boundary}'})
+        if r.get('errcode', 0) != 0 or not r.get('media_id'):
+            raise RuntimeError(f'上传文件到钉钉失败：{r}')
+        return r['media_id']
+
+    def file(self, path, mobiles=None):
+        path = Path(path)
+        return self.send('sampleFile', {'mediaId': self.upload_file(path), 'fileName': path.name,
+                                        'fileType': path.suffix.lstrip('.') or 'xlsx'}, mobiles)
+
     def send(self, msg_key, msg_param, mobiles=None):
         uids = [self.userid(m) for m in (mobiles or self.mobiles)]
         r = self._req(f'{DT_API}/v1.0/robot/oToMessages/batchSend',

@@ -136,7 +136,8 @@ class H(BaseHTTPRequestHandler):
             if m in ('13800000000','13811112222'): return self.send(200, json.dumps({'errcode': 0, 'result': {'userid': 'U_'+m[-4:]}}), 'application/json')
             return self.send(200, json.dumps({'errcode': 60121, 'errmsg': '找不到该用户'}), 'application/json')
         if u.path == '/media/upload':
-            assert q['access_token'][0] == 'TOK123' and q['type'][0] == 'image'
+            assert q['access_token'][0] == 'TOK123' and q['type'][0] in ('image', 'file')
+            STATE['upload_type'] = q['type'][0]
             raw = self.rfile_body if hasattr(self, 'rfile_body') else body.encode('latin-1', 'ignore')
             STATE['upload_png'] = b'\x89PNG' in raw; STATE['upload_bytes'] = len(raw)
             STATE['upload_ctype'] = self.headers.get('Content-Type', '')[:30]
@@ -154,7 +155,7 @@ class H(BaseHTTPRequestHandler):
         if u.path == '/v1.0/robot/oToMessages/batchSend':
             assert self.headers.get('x-acs-dingtalk-access-token') == 'TOK123'
             b = json.loads(body); p = json.loads(b['msgParam'])
-            STATE['msgs'].append({'robot': b['robotCode'], 'to': b['userIds'], 'key': b['msgKey'], 'title': p.get('title'), 'text': p.get('text'), 'photo': p.get('photoURL')})
+            STATE['msgs'].append({'robot': b['robotCode'], 'to': b['userIds'], 'key': b['msgKey'], 'title': p.get('title'), 'text': p.get('text'), 'photo': p.get('photoURL'), 'file': p.get('fileName')})
             open(LOG, 'a').write(json.dumps(b, ensure_ascii=False) + '\n')
             if b['msgKey'] == 'sampleImageMsg':
                 def scan():

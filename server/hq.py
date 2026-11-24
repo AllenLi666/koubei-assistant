@@ -55,6 +55,18 @@ def notify_roles(roles, title, text, extra=()):
     return who
 
 
+def send_file_roles(roles, path):
+    """把文件私聊发给若干角色；测试模式或没有手机号时发给管理员。失败只记日志（正文消息里已写了文件位置）。"""
+    hq = load_hq()
+    mobiles = sorted({m for r in roles for _, m in (hq.get(r) or []) if m})
+    try:
+        rb.DT.file(path, mobiles if p1.MODE == 'live' and mobiles else None)
+        return True
+    except Exception as e:  # 钉钉文件消息失败时不影响清单本身
+        p1.log(f'⚠ 文件没发出去（{e}），文件在 {path}')
+        return False
+
+
 def store_people(store, store_id=''):
     """门店人员：{店长、厨师长、区域经理、区域总} → (姓名, 手机号)。有美团门店 ID 时按 ID 找（同名门店不混）。"""
     info = p1.roster_get(p1.load_roster(), store, store_id) or {}

@@ -4,6 +4,7 @@
   门店周报     店长、厨师长        默认周三发   本店表扬、本周最该改的 3–5 件、是否复发、待办情况
   运营总周报   运营总、品牌部；各区域总收自己区域   默认周一发   整体统计、门店排行和趋势、好在哪差在哪、需关注门店、升级、执行情况、营运指标
   创始人周报   创始人、合伙人、品牌部   默认周一发   大盘、食安和舆情风险、宏观问题和决策建议、定价份量、行业趋势
+  知识库待补清单 品牌总、运营总     默认周一发   上周差评里知识库还没有处理办法的地方（见 kb_gaps.py），下周一前交回
 
 用法：
   ./report.sh 门店周报
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import phase1 as p1  # noqa: E402
 import analyze  # noqa: E402
 import hq  # noqa: E402
+import kb_gaps  # noqa: E402
 
 REPORT_DIR = p1.DATA_DIR / 'reports'
 RISK_RX = re.compile(r'12315|12345|市场监管|食药监|曝光|报警|媒体|记者|律师|起诉|抖音|小红书|微博|发网上')
@@ -337,9 +339,39 @@ def send_founder_report(con, days, label, dry):
     return 1
 
 
+# ---------------- 知识库待补清单 ----------------
+def send_kb_gaps(con, days, label, dry):
+    kb = p1.get_kb()
+    if not kb:
+        p1.log('没有知识库（config/知识库.xlsx），不生成待补清单')
+        return 0
+    gaps = kb_gaps.collect(con, days, kb, kb_gaps.load_skip(p1.KB_PATH))
+    if not dry:
+        kb_gaps.remember(con, gaps, label)
+    due_d = days[-1] + dt.timedelta(days=8)                  # 发清单那天的下一个周一
+    due = f'{due_d.month}月{due_d.day}日（周一）'
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    path = REPORT_DIR / f"知识库待补清单_{label.replace('/', '-').replace('–', '_')}.xlsx"
+    kb_gaps.write_xlsx(gaps, path, label, due)
+    texts = {o: kb_gaps.summary(gaps, o, label, due, path.name) for o in ('品牌总', '运营总')}
+    save('知识库待补清单', label, '\n\n---\n\n'.join(t for t in texts.values() if t) or '本周没有需要补充的地方')
+    if dry:
+        print('\n\n'.join(t for t in texts.values() if t) or '本周没有需要补充的地方')
+        print(f'\n表格：{path}')
+        return 0
+    n = 0
+    for owner, text in texts.items():
+        if not text:
+            continue
+        hq.notify_roles([owner], '知识库待补清单', text)
+        hq.send_file_roles([owner], path)
+        n += 1
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('kind', choices=['门店周报', '运营总周报', '创始人周报', '全部'])
+    ap.add_argument('kind', choices=['门店周报', '运营总周报', '创始人周报', '知识库待补清单', '全部'])
     ap.add_argument('--week', help='那一周的周一，如 2026-11-09；默认上一周')
     ap.add_argument('--print', dest='dry', action='store_true', help='只打印，不发送')
     o = ap.parse_args()
@@ -348,7 +380,8 @@ def main():
     days, label = week_range(o.week)
     kinds = ['运营总周报', '创始人周报', '门店周报'] if o.kind == '全部' else [o.kind]
     for k in kinds:
-        f = {'门店周报': send_store_reports, '运营总周报': send_ops_report, '创始人周报': send_founder_report}[k]
+        f = {'门店周报': send_store_reports, '运营总周报': send_ops_report, '创始人周报': send_founder_report,
+             '知识库待补清单': send_kb_gaps}[k]
         n = f(con, days, label, o.dry)
         p1.log(f'{k}（{label}）：发出 {n} 条，已保存到 {REPORT_DIR}')
 
