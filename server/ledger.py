@@ -163,6 +163,9 @@ def ledger_rows(con, since=None, until=None):
     now_iso = dt.datetime.now(p1.TZ).isoformat(timespec='minutes')
     q = "SELECT * FROM cases WHERE sent_at IS NOT NULL"
     args = []
+    if p1.MODE == 'live':                     # 正式上线后，测试期间派发的单不进台账和绩效
+        q += " AND mode = 'live'"
+
     if since:
         q += ' AND substr(sent_at,1,10) >= ?'
         args.append(since)
@@ -171,7 +174,8 @@ def ledger_rows(con, since=None, until=None):
         args.append(until)
     # 复发要看之前的单，所以先把全部已派发的单建好索引（不受 since 限制）
     items, cache = [], {}
-    for c in con.execute('SELECT * FROM cases WHERE sent_at IS NOT NULL ORDER BY case_id').fetchall():
+    for c in con.execute('SELECT * FROM cases WHERE sent_at IS NOT NULL' + (" AND mode = 'live'" if p1.MODE == 'live' else '')
+                         + ' ORDER BY case_id').fetchall():
         r, issues = review_info(con, c['review_id'])
         cache[c['case_id']] = (r, issues)
         day = r['review_date'] if r is not None else (c['review_time'] or c['sent_at'])[:10].replace('/', '-')
