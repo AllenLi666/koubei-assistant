@@ -178,11 +178,46 @@ HELP_MANAGER = ('**怎么回复差评处理情况**\n\n'
                 '1. 直接回复：#编号 原因：…… 做法：……，例如“#379 原因：装盘没称重 做法：已按量化卡称重纠正”\n\n'
                 '2. 照片：先发文字，再直接发照片，会自动归到刚才那条\n\n'
                 '3. 发“待办”查看你还没处理的差评\n\n'
-                '4. 对绩效扣分有异议：#编号 绩效申诉 原因，例如“#379 绩效申诉 这位顾客去的是隔壁店”')
+                '4. 对绩效扣分有异议：#编号 绩效申诉 原因，例如“#379 绩效申诉 这位顾客去的是隔壁店”\n\n'
+                '5. 引用的标准不对或做不到：#编号 标准有误 K编号 原因，例如“#379 标准有误 K176 门店没有这个工具”')
 HELP_REVIEWER = ('**监督群可用的指令**（先 @大树口碑助手）\n\n'
                  '- #379 通过\n\n- #379 退回 原因\n\n- #379：查看详情\n\n- 待验收：列出已提交、待验收的\n\n'
                  '- #379 剔除 原因：这一单不计入门店绩效（处理门店申诉）\n\n- #379 不剔除 原因：驳回门店申诉\n\n'
+                 '- #379 标准有误 K176 原因：这一单引用的知识库条目不对，下周一进知识库待补清单\n\n'
                  '- 绑定监督群：把当前群设为监督群（只需一次）')
+
+
+KB_FEEDBACK_RX = re.compile(r'^\s*(?:标准有误|标准不对|依据有误|依据不对)\s*(.*)$', re.S)
+
+
+def kb_feedback(con, case, rest, who, role):
+    """记录“这一单引用的知识库条目不对”。下周一的知识库待补清单里列为“条目有误”。返回回复给发消息人的话。"""
+    import hashlib
+    refs = [k for k in (case['kb_refs'] or '').split(',') if k]
+    ids = list(dict.fromkeys(re.findall(r'K\d{3}', (rest or '').upper())))
+    reason = re.sub(r'[Kk]\d{3}', '', rest or '').strip(' ，,、：:；;。')
+    if not ids:
+        if len(refs) == 1:
+            ids = refs
+        else:
+            tip = ('这一单引用了 ' + '、'.join(refs) + '，') if refs else ''
+            return f'请写明是哪一条标准，{tip}例如“#{case["case_id"]} 标准有误 {refs[0] if refs else "K176"} 原因”'
+    if not reason:
+        return f'请写上原因，例如“#{case["case_id"]} 标准有误 {ids[0]} 门店没有这个工具”'
+    kb = p1.get_kb()
+    unknown = [k for k in ids if kb and k not in kb.by_id]
+    if unknown:
+        return f'知识库里没有 {"、".join(unknown)}，请核对编号（这一单引用的是 {"、".join(refs) or "无"}）'
+    con.execute('''CREATE TABLE IF NOT EXISTS kb_feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER,
+                   kb_id TEXT, who TEXT, role TEXT, reason TEXT, entry_hash TEXT, created_at TEXT, status TEXT DEFAULT '待处理')''')
+    for k in ids:
+        h = hashlib.md5(kb.by_id[k]['content'].encode()).hexdigest() if kb else ''
+        con.execute('INSERT INTO kb_feedback(case_id, kb_id, who, role, reason, entry_hash, created_at) VALUES (?,?,?,?,?,?,?)',
+                    (case['case_id'], k, who, role, reason, h, ts()))
+    con.commit()
+    event(con, case['case_id'], '标准有误', who, f'{"、".join(ids)}：{reason}')
+    return (f'已记下：#{case["case_id"]} 引用的 {"、".join(ids)} 有问题（{reason}）。'
+            '下周一会列进知识库待补清单，由品牌总、运营总决定怎么改。')
 
 
 def perf_month_locked(con, case):
@@ -254,6 +289,15 @@ def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loa
                 return ('请在开头写上编号，例如“#' + str(rows[0]['case_id']) + ' 已处理……”。你的待办：\n\n'
                         + '\n\n'.join(f"- #{r['case_id']} {store_label(con, r)} · {r['category']}" for r in rows[:10]))
         body = text
+
+    # 标准有误：#379 标准有误 K176 原因
+    mk = KB_FEEDBACK_RX.match(body) if m else None
+    if mk:
+        reply = kb_feedback(con, case, mk.group(1), f'{sender_nick}({mobile[-4:] if mobile else "?"})', '门店')
+        if reply.startswith('已记下'):
+            to_supervision(f'#{case["case_id"]} 门店反馈标准有误', f'### #{case["case_id"]} 门店反馈：引用的标准有误\n\n'
+                           + case_brief(con, case) + f'\n\n**反馈**：{mk.group(1).strip()}\n\n下周一列进知识库待补清单。')
+        return reply
 
     # 绩效申诉：#379 绩效申诉 原因（不用单独的“申诉”二字：店长回复“已向平台申诉”是在处理恶意差评）
     ma = re.match(r'^\s*(?:绩效申诉|扣分申诉)\s*(.*)$', body, re.S) if m else None
@@ -383,6 +427,10 @@ def handle_group(con, mobile, nick, conv_id, text):
         return f'**待验收 {len(rows)} 条**\n\n' + '\n\n'.join(
             f"- #{r['case_id']} {store_label(con, r)} · {r['category']} · 提交 {r['submitted_at'][5:16].replace('T', ' ')}"
             for r in rows[:20])
+    mf = re.match(r'#\s*(\d+)\s*(?:标准有误|标准不对|依据有误|依据不对)\s*(.*)$', text, re.S)
+    if mf:
+        case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(mf.group(1)),)).fetchone()
+        return kb_feedback(con, case, mf.group(2), nick, '品牌部') if case else f'没有找到 #{mf.group(1)}'
     m = re.match(r'#\s*(\d+)\s*(通过|合格|退回|不合格|不剔除|剔除)?\s*(.*)$', text, re.S)
     if not m:
         return HELP_REVIEWER

@@ -7,6 +7,7 @@
   办法没覆盖   已有处理办法，但派发时 AI 仍标了“暂无企业标准”（顾客说的情况办法里没写到）
   新问题       AI 拆分时归到 H9“其他”的问题：问题清单里还没有这一类
   补量化卡     被吐槽的菜还没有出品量化卡
+  条目有误     店长或品牌部在钉钉里反馈“#单号 标准有误 K编号 原因”（不设门槛，有反馈就列）
 
 门槛：食品安全（A 类）出现 1 次就列；其他一周 ≥3 次或 ≥2 家店。量化卡每周最多 5 道，新问题最多 10 条。
 不再跟进的：知识库“不跟进”表里登记（编码、菜名或新问题关键词），清单里不再出现。
@@ -30,7 +31,7 @@ OWNER_BY_BIG = {'A': '品牌总', 'B': '品牌总', 'G': '品牌总', 'H': '品�
 MIN_COUNT, MIN_STORES = 3, 2
 MAX_DISHES, MAX_NEW = 5, 10
 GAP_MARK = '（暂无企业标准）'
-KINDS = ['补处理办法', '办法没覆盖', '新问题', '补量化卡']
+KINDS = ['补处理办法', '办法没覆盖', '条目有误', '新问题', '补量化卡']
 
 
 def owner_of(code):
@@ -159,11 +160,39 @@ def collect(con, days, kb, skip=()):
         gaps.append({'kind': '补量化卡', 'key': f'卡:{name}', 'code': 'B', 'title': name, 'count': n, 'stores': st,
                      'samples': samples(rs, 2), 'temp_actions': [], 'practices': [], 'probs': probs})
 
+    gaps += wrong_entries(con, kb, skip)
     for g in gaps:
         g['owner'] = owner_of(g['code'])
     order = {k: i for i, k in enumerate(KINDS)}
     gaps.sort(key=lambda g: (g['code'][0] != 'A' and not g.get('safety'), order[g['kind']], -g['count']))
     return gaps
+
+
+def wrong_entries(con, kb, skip=()):
+    """店长、品牌部反馈的“标准有误”。条目已改、已删或登记了不跟进的，自动算处理完。有反馈就列，不设门槛。"""
+    import hashlib
+    con.execute('''CREATE TABLE IF NOT EXISTS kb_feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER,
+                   kb_id TEXT, who TEXT, role TEXT, reason TEXT, entry_hash TEXT, created_at TEXT, status TEXT DEFAULT '待处理')''')
+    by = defaultdict(list)
+    for f in con.execute("SELECT * FROM kb_feedback WHERE status='待处理' ORDER BY id").fetchall():
+        e = kb.by_id.get(f['kb_id'])
+        if e is None or f['kb_id'] in skip or (f['entry_hash'] and hashlib.md5(e['content'].encode()).hexdigest() != f['entry_hash']):
+            con.execute("UPDATE kb_feedback SET status='已处理' WHERE id=?", (f['id'],))
+            continue
+        by[f['kb_id']].append(f)
+    con.commit()
+    out = []
+    for kid, fs in by.items():
+        e = kb.by_id[kid]
+        cases = [con.execute('SELECT store, content FROM cases WHERE case_id=?', (f['case_id'],)).fetchone() for f in fs]
+        cases = [c for c in cases if c]
+        code = next((c for c in e['types'] if c in kbmod.TYPES), 'H9')
+        out.append({'kind': '条目有误', 'key': f'有误:{kid}', 'code': code, 'title': f"{kid} {e['source']}·{e['title']}",
+                    'count': len(fs), 'stores': len({c['store'] for c in cases}),
+                    'samples': [(c['store'], str(c['content'] or '')[:150]) for c in cases[:2]],
+                    'temp_actions': ['现在的内容：' + e['content'][:300]],
+                    'practices': [f"{f['who']}（{f['role']}，#{f['case_id']}）：{f['reason']}" for f in fs[:4]]})
+    return out
 
 
 def remember(con, gaps, label):
@@ -196,9 +225,9 @@ def write_xlsx(gaps, path, label, due):
     ws = wb.active
     ws.title = '问题类型'                     # 表名和列名不要改：导入时按这个找
     head = ['排名', '编码', '缺口类型', '问题类型', '出现次数', '涉及门店数', '第几次列出', '负责人', '典型差评（原文）',
-            '系统临时做法（AI 写的，供参考）', '门店实际做法（回传，供参考）',
+            '系统临时做法（AI 写的；条目有误时是现在的内容）', '门店实际做法（回传；条目有误时是反馈原因）',
             '操作方法（请填写）', '负责岗位（请填写）', '需回传证据（请填写）', '回复顾客参考（请填写）',
-            '处理意见（采纳填写 / 不跟进 / 下周再看）', '清单编号']
+            '处理意见（采纳填写 / 不跟进 / 下周再看 / 删除）', '清单编号']
     ws.append(head)
     thin = Side(style='thin', color='BFBFBF')
     for i, g in enumerate(gaps, 1):
@@ -206,12 +235,13 @@ def write_xlsx(gaps, path, label, due):
         if g['kind'] == '补量化卡':
             title = f"{g['title']}（被吐槽：{g.get('probs', '')}）"
         ws.append([i, g['code'] if g['code'] in kbmod.TYPES else ('H9' if g['kind'] == '新问题' else ''),
-                   g['kind'], title.split(' ', 1)[-1] if g['code'] in kbmod.TYPES else title,
+                   g['kind'], title.split(' ', 1)[-1] if g['code'] in kbmod.TYPES and g['kind'] != '条目有误' else title,
                    g['count'], g['stores'], g.get('times', 1), g['owner'],
                    '\n'.join(f'{s}：{t}' for s, t in g['samples']),
                    '\n'.join(g['temp_actions']), '\n'.join(g['practices']),
                    '请把研发的量化及制作流程表（和已交的 10 道菜同格式）一起交回' if g['kind'] == '补量化卡' else
-                   ('新问题：请写处理办法，并在“处理意见”里写归入哪个现有问题，或新建问题名称' if g['kind'] == '新问题' else ''),
+                   ('请写改正后的完整内容；不用改选“不跟进”，要删选“删除”' if g['kind'] == '条目有误' else
+                   ('新问题：请写处理办法，并在“处理意见”里写归入哪个现有问题，或新建问题名称' if g['kind'] == '新问题' else '')),
                    '', '', '', '', f'{label}#{i:02d}'])
     widths = [5, 6, 11, 22, 8, 8, 8, 8, 50, 36, 36, 40, 12, 30, 34, 20, 14]
     for i, w in enumerate(widths, 1):
@@ -227,7 +257,7 @@ def write_xlsx(gaps, path, label, due):
             elif 12 <= c.column <= 16:
                 c.fill = fill_in
     ws.freeze_panes = 'C2'
-    dv = DataValidation(type='list', formula1='"采纳填写,不跟进,下周再看"', allow_blank=True)
+    dv = DataValidation(type='list', formula1='"采纳填写,不跟进,下周再看,删除"', allow_blank=True)
     ws.add_data_validation(dv)
     if ws.max_row > 1:
         dv.add(f'P2:P{ws.max_row}')
@@ -240,6 +270,7 @@ def write_xlsx(gaps, path, label, due):
               '  办法没覆盖：已有处理办法，但顾客说的情况办法里没写到（看“系统临时做法”就知道 AI 是怎么凑的）',
               '  新问题：问题清单里还没有这一类，请写处理办法，并在“处理意见”里写归入哪个现有问题或新建问题名称',
               '  补量化卡：被吐槽的菜还没有出品量化卡，请转研发提供',
+              '  条目有误：店长或品牌部反馈某条标准不对或做不到。黄色列写改正后的完整内容；不用改选“不跟进”，要删除选“删除”',
               '门槛：食品安全出现 1 次就列；其他一周 ≥3 次或 ≥2 家店。连续几周没补上的，“第几次列出”会累加。',
               '不需要补的：“处理意见”选“不跟进”，以后不再列出。',
               '写法和上次填的《差评问题类型与解决办法》一样：写清谁做、查什么、改什么；有数字就写数字，没写的数字 AI 不会编。']:

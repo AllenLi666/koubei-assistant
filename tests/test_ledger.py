@@ -161,6 +161,13 @@ def main():
         check('申诉已驳回' in rep[0] and con.execute('SELECT perf_excluded FROM cases WHERE case_id=?', (c5,)).fetchone()[0] == 0,
               '可以改为不剔除')
 
+        rep = say((U, '李店长', '1', 'c1', f'#{c5} 标准有误 K176 门店没有糖度计'),
+                  (U, '品牌部', '2', G, f'#{c5} 标准有误 K168 写得太笼统'))
+        check(rep[0].startswith('已记下') and rep[1].startswith('已记下'), '店长私聊、品牌部群里都能反馈“标准有误”')
+        check(con.execute('SELECT COUNT(*) FROM kb_feedback').fetchone()[0] == 2, '反馈记入数据库')
+        check(any('引用的标准有误' in (m.get('text') or '') for m in state().get('group_msgs', []) + state()['msgs']),
+              '店长的反馈转到监督群')
+
         print('== 3. 门店问题台账')
         p = run('reports.py', '门店问题台账')
         xs = list((tmp / 'data' / 'reports').glob('门店问题台账_*.xlsx'))

@@ -114,6 +114,18 @@ def main():
     con.close()
 
     try:
+        print('== 0. 门店反馈“标准有误”')
+        code = ("import json, phase1, tracker; con = phase1.db_connect(); "
+                "c = con.execute(\"SELECT * FROM cases WHERE content LIKE '%下单到上菜%'\").fetchone(); "
+                "con.execute('UPDATE cases SET kb_refs=? WHERE case_id=?', ('K176,K168', c['case_id'])); con.commit(); "
+                "c = con.execute('SELECT * FROM cases WHERE case_id=?', (c['case_id'],)).fetchone(); "
+                "print(json.dumps([tracker.kb_feedback(con, c, x, '李店长', '门店') for x in "
+                "['门店做不到', 'K999 不对', 'K176', 'K176 门店没有糖度计']], ensure_ascii=False))")
+        fb = json.loads(run('-c', code).stdout.strip().splitlines()[-1])
+        check('请写明是哪一条标准' in fb[0] and 'K176、K168' in fb[0], '没写编号时列出这一单引用的条目让选')
+        check('知识库里没有 K999' in fb[1] and '请写上原因' in fb[2], '编号不存在、没写原因都会提示')
+        check(fb[3].startswith('已记下') and '下周一' in fb[3], '记下反馈')
+
         print('== 1. 生成清单并发给品牌总、运营总')
         p = run('reports.py', '知识库待补清单', '--week', '2026-11-09')
         check(p.returncode == 0, '运行成功')
@@ -130,6 +142,9 @@ def main():
         check(not any(r[1] in ('D4', 'A2') for r in body) and not any('咖喱面包鸡' == r[3].split('（')[0] for r in body),
               '不到门槛的、有办法没缺口的、已有量化卡的不列')
         check(body[0][2] == '新问题', '食品安全相关的新问题排第一')
+        wrong = [r for r in body if r[2] == '条目有误']
+        check(len(wrong) == 1 and wrong[0][3].startswith('K176') and wrong[0][7] == '品牌总' and '糖度计' in (wrong[0][10] or '')
+              and '现在的内容' in (wrong[0][9] or ''), '条目有误：列出 K176、现在的内容和反馈原因，归品牌总')
         c3 = next(r for r in body if r[1] == 'C3')
         check(c3[7] == '运营总' and '白板' in (c3[10] or '') and '已验收' in c3[10] and '估清流程' in (c3[9] or ''),
               'C3 归运营总，附门店已验收的回传做法和 AI 临时做法')
@@ -171,12 +186,15 @@ def main():
                 row[11].value, row[12].value, row[15].value = '鸡肉类出品中心温度检测，没熟立即重做', '厨师长', '归入 A3'
             elif k == '补量化卡':
                 row[15].value = '不跟进'
+            elif k == '条目有误':
+                row[11].value, row[15].value = '偏甜先按量化卡称糖，门店没有糖度计的用量勺', '采纳填写'
         filled = tmp / 'filled.xlsx'
         wb.save(filled)
         kbp = tmp / 'config' / '知识库.xlsx'
         p = run(str(ROOT / 'tools' / 'update_kb.py'), '--kb', str(kbp), '--methods', str(filled), cwd=ROOT)
         check(p.returncode == 0 and '新增 3 条' in p.stdout, '导入 3 条（补处理办法、办法没覆盖、新问题归入 A3）')
         check('不跟进：椒盐脆皮小豆腐' in p.stdout, '量化卡选“不跟进”登记进不跟进表')
+        check('条目有误 → K176 已改' in p.stdout, '条目有误导入为“改”')
         p2 = run(str(ROOT / 'tools' / 'update_kb.py'), '--kb', str(kbp), '--methods', str(filled), cwd=ROOT)
         check('新增 0 条，更新 3 条' in p2.stdout, '同一张表重复导入原地更新')
         kw = load_workbook(kbp, read_only=True)
@@ -188,6 +206,9 @@ def main():
         ids = b5[3].split(',')
         check(ids[0] == 'K168' and ids[1] == ents[sup[0]][0], '问题对照里补充条目排在原办法后面')
         check(any(t.startswith('A3 ') and '中心温度' in ents[t][3] for t in ents), '新问题按“归入 A3”导入')
+        k176 = next(r for r in ents.values() if r[0] == 'K176')
+        check(k176[7] == '改' and k176[8].startswith('操作方法：偏甜先按量化卡称糖') and '需回传证据：' in k176[8],
+              'K176 标“改”，修改后内容保留原来的需回传证据')
 
         print('== 4. 下一周：已补的、不跟进的不再列出')
         con.execute("UPDATE kb_gap_items SET last_label='上周'")
@@ -197,6 +218,8 @@ def main():
         p = run('reports.py', '知识库待补清单', '--week', '2026-11-09', '--print')
         out = p.stdout
         check('售罄' not in out and '椒盐' not in out, 'C3 已有办法、豆腐不跟进 → 不再列出')
+        check('K176' not in out and con.execute("SELECT status FROM kb_feedback").fetchone()[0] == '已处理',
+              '条目改了之后，反馈自动算处理完，不再列出')
     finally:
         mock.terminate()
     print(('全部通过' if not fails else f'{len(fails)} 项失败') + f'（临时目录 {tmp}）')

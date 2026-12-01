@@ -49,13 +49,24 @@ def from_methods(path):
     cc, cn = col('编码'), col('问题类型')
     cm, cr, ce, cp = col('操作方法（请填写'), col('负责岗位'), col('需回传证据'), col('回复顾客参考')
     ck, cd, cid = col('缺口类型'), col('处理意见'), col('清单编号')
-    entries, guide, skips = [], '', []
+    entries, guide, skips, fixes = [], '', [], []
     for r in rows[1:]:
         g = lambda i: s(r[i]) if i is not None and i < len(r) else ''
         code, kind, opinion = g(cc), g(ck), g(cd)
         for i in range(cp + 1, len(r)):                # 表右侧空表头列里写的回复要求（只写在一行里）
             if not (head[i] if i < len(head) else '') and s(r[i]) and len(s(r[i])) > len(guide):
                 guide = s(r[i])
+        if kind == '条目有误':                         # 改或删已有条目：写进原条目的“审核 / 修改后内容”
+            mk = re.match(r'\s*(K\d{3})', g(cn))
+            if not mk or '下周' in opinion:
+                continue
+            if '不跟进' in opinion:
+                skips.append((mk.group(1), kind, g(cn)))
+            elif '删除' in opinion:
+                fixes.append((mk.group(1), '删', '', '', ''))
+            elif g(cm):
+                fixes.append((mk.group(1), '改', re.sub(r'\n{2,}', '\n', g(cm)), g(ce), g(cp)))
+            continue
         if kind:                                       # 每周待补清单
             if '不跟进' in opinion:
                 key = code if kind in ('补处理办法', '办法没覆盖') else re.sub(r'（被吐槽.*$', '', g(cn))
@@ -90,6 +101,7 @@ def from_methods(path):
         entries.append({'source': METHOD_SOURCE, 'title': title, 'content': '\n'.join(parts),
                         'types': [code], 'role': g(cr) or '店长', 'dishes': '', 'note': note,
                         'supplement': supplement})
+    from_methods.fixes = fixes
     return entries, guide, skips
 
 
@@ -129,7 +141,7 @@ def from_recipes(path):
     return out
 
 
-def merge(kb_path, new_entries, guide, out_path, skips=()):
+def merge(kb_path, new_entries, guide, out_path, skips=(), fixes=()):
     from openpyxl import load_workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.worksheet.datavalidation import DataValidation
@@ -233,6 +245,29 @@ def merge(kb_path, new_entries, guide, out_path, skips=()):
         for m in sorted(missing):
             print('  ⚠ 量化卡里的菜在“菜品”表里没有：', m)
 
+    # 条目有误：改 → 审核“改”+修改后内容；删 → 审核“删”（原内容保留，方便回查）
+    if fixes:
+        rowof = {s(ws.cell(r, ix['编号']).value): r for r in range(2, ws.max_row + 1)}
+        if '修改后内容' not in ix:
+            raise SystemExit('知识条目表没有“修改后内容”列')
+        for kid, act, method, ev, rep in fixes:
+            r = rowof.get(kid)
+            if not r:
+                print(f'  ⚠ 条目有误：知识库里没有 {kid}，跳过')
+                continue
+            ws.cell(r, ix['审核'], act)
+            if act == '改':
+                old = s(ws.cell(r, ix['内容']).value)
+                if s(ws.cell(r, ix['来源']).value).startswith('品牌部'):   # 品牌部条目保持“操作方法/需回传证据/回复顾客参考”格式
+                    part = lambda name: (re.search(name + r'：(.+?)(?=\n(?:操作方法|需回传证据|回复顾客参考)：|\Z)', old, re.S) or [None, ''])[1]
+                    new = '\n'.join(x for x in ('操作方法：' + method,
+                                                ('需回传证据：' + (ev or part('需回传证据'))) if (ev or part('需回传证据')) else '',
+                                                ('回复顾客参考：' + (rep or part('回复顾客参考'))) if (rep or part('回复顾客参考')) else '') if x)
+                else:
+                    new = method
+                ws.cell(r, ix['修改后内容'], new)
+            print(f'  条目有误 → {kid} {"已改" if act == "改" else "已删（不再使用）"}')
+
     # 不跟进：待补清单里选了“不跟进”的，以后不再列出
     if skips:
         if '不跟进' not in wb.sheetnames:
@@ -282,7 +317,7 @@ def main():
     out = a.out or a.kb
     if out == a.kb:
         shutil.copy(a.kb, re.sub(r'\.xlsx$', '', a.kb) + '.bak.xlsx')
-    added, updated = merge(a.kb, entries, guide, out, skips)
+    added, updated = merge(a.kb, entries, guide, out, skips, getattr(from_methods, 'fixes', []))
     print(f'新增 {added} 条，更新 {updated} 条 → {out}')
 
 
