@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from test_phase1 import free_port, make_fixtures  # noqa: E402
 
 FILES = ('review_bot.py', 'phase1.py', 'tracker.py', 'kb.py', 'analyze.py', 'hq.py', 'escalate.py', 'reports.py',
-         'kb_gaps.py', 'ledger.py')
+         'kb_gaps.py', 'ledger.py', 'qa_review.py')
 
 DRIVER = r'''
 import json, sys
@@ -186,6 +186,19 @@ def main():
         st = state()
         check(any(m.get('title') == '门店问题台账' for m in st['msgs']) and any((m.get('file') or '').startswith('门店问题台账') for m in st['msgs']),
               '台账摘要和 Excel 发出')
+
+        print('== 3b. 派发质检表')
+        p = run('reports.py', '派发质检', '--week', '2026-11-16')
+        f = tmp / 'data' / 'reports' / '派发质检_11-16_11-22.xlsx'
+        check(p.returncode == 0 and f.exists(), '生成派发质检表')
+        wq = load_workbook(f, read_only=True)
+        check(wq.sheetnames == ['概况', '逐条审核'], '两张表：概况、逐条审核')
+        qrows = list(wq['逐条审核'].iter_rows(values_only=True))
+        qh = qrows[0]
+        q5 = next(dict(zip(qh, r)) for r in qrows[1:] if r[0] == c5)
+        check('蜜汁叉烧还是很咸' in q5['顾客原话（全文）'] and q5['复发'] == '第 2 次', '逐条：原话全文、复发')
+        check('整改没有引用任何标准' in (q5['系统提醒（建议重点看）'] or ''), '系统提醒：整改没引用标准')
+        check(any((m.get('file') or '').startswith('派发质检') for m in state()['msgs']), '质检表发给管理员')
 
         print('== 4. 门店绩效初版 → 定版')
         p = run('reports.py', '门店绩效', '--month', '2026-11')

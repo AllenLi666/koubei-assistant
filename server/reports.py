@@ -29,6 +29,7 @@ import analyze  # noqa: E402
 import hq  # noqa: E402
 import kb_gaps  # noqa: E402
 import ledger  # noqa: E402
+import qa_review  # noqa: E402
 
 REPORT_DIR = p1.DATA_DIR / 'reports'
 RISK_RX = re.compile(r'12315|12345|市场监管|食药监|曝光|报警|媒体|记者|律师|起诉|抖音|小红书|微博|发网上')
@@ -372,6 +373,22 @@ def send_kb_gaps(con, days, label, dry):
     return n
 
 
+# ---------------- 派发质检（给人逐条审核 AI 的派发结果） ----------------
+def send_qa(con, days, label, dry):
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    path = REPORT_DIR / f"派发质检_{label.replace('/', '-').replace('–', '_')}.xlsx"
+    n, stat = qa_review.export(con, days, path, label)
+    text = (f'#### 派发质检 {label}\n\n共 {n} 单。系统提醒：'
+            + ('，'.join(f'{k} {v} 单' for k, v in stat.most_common()) or '无')
+            + f'\n\n表格：{path.name}（先看“系统提醒”不为空的单）')
+    print(text + f'\n\n表格：{path}')
+    if dry:
+        return 0
+    hq.notify_roles([], '派发质检', text)       # 只发管理员
+    hq.send_file_roles([], path)
+    return 1
+
+
 # ---------------- 门店问题台账、门店绩效 ----------------
 LEDGER_ROLES = ['品牌部', '品牌总', '运营总']
 
@@ -456,7 +473,8 @@ def send_perf(con, month, final, dry):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('kind', choices=['门店周报', '运营总周报', '创始人周报', '知识库待补清单', '门店问题台账', '门店绩效', '全部'])
+    ap.add_argument('kind', choices=['门店周报', '运营总周报', '创始人周报', '知识库待补清单', '门店问题台账', '门店绩效',
+                                     '派发质检', '全部'])
     ap.add_argument('--month', help='门店绩效的月份，如 2026-11；默认上个月')
     ap.add_argument('--final', action='store_true', help='门店绩效定版：锁定后不再接受申诉')
     ap.add_argument('--week', help='那一周的周一，如 2026-11-09；默认上一周')
@@ -474,7 +492,7 @@ def main():
     kinds = ['运营总周报', '创始人周报', '门店周报'] if o.kind == '全部' else [o.kind]
     for k in kinds:
         f = {'门店周报': send_store_reports, '运营总周报': send_ops_report, '创始人周报': send_founder_report,
-             '知识库待补清单': send_kb_gaps, '门店问题台账': send_ledger}[k]
+             '知识库待补清单': send_kb_gaps, '门店问题台账': send_ledger, '派发质检': send_qa}[k]
         n = f(con, days, label, o.dry)
         p1.log(f'{k}（{label}）：发出 {n} 条，已保存到 {REPORT_DIR}')
 
