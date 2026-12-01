@@ -694,6 +694,8 @@ def send_one(con, case_id, roster, stats):
         con.commit()
         if recur[0] >= 2:
             recur_notice(r, case_id, case['recur_line'])
+        if case['escalate']:
+            escalate_notice(r, case_id, case)
         stats['sent'] += 1
         log(f'  ✓ #{case_id} {store_label(r)} {r["星级"]}星 → {case["category"]}（{case["severity"]}）已发送')
         time.sleep(3.5 if CHANNEL == 'group' else 1.2)
@@ -702,6 +704,21 @@ def send_one(con, case_id, roster, stats):
         stats['failed'] += 1
         log(f'  ✗ #{case_id} 发送失败：{e}')
         return False
+
+
+def escalate_notice(r, case_id, case):
+    """上报：同时发给这家店的区域经理、区域总（测试模式发管理员）。门店照常处理，上报是让上级知道并跟进。"""
+    try:
+        import hq
+        content = (r['评价内容'] or '').replace('\n', ' ')[:150]
+        problem = f"**问题**：{case['summary']}\n\n" if case['summary'] else ''
+        text = (f"### ⬆ 差评上报 · {store_label(r)} · {case['category']}\n\n{r['平台']} · {r['星级']} 星 · {r['评价时间']}"
+                f" · 严重程度 {case['severity']}\n\n> {content}\n\n{problem}"
+                f"已发给门店处理（#{case_id}），截止 {fmt_dt(case['deadline_dt'])}。请跟进门店处理，必要时到店核实。")
+        hq.notify_roles([], f'差评上报 #{case_id}', text,
+                        extra=hq.store_targets(r['门店'], ['区域经理', '区域总'], r.get('门店ID', '')))
+    except Exception as e:
+        log('  上报发送失败：', e)
 
 
 def recur_notice(r, case_id, line):
@@ -717,7 +734,7 @@ def recur_notice(r, case_id, line):
 
 
 def food_safety_notice(con, case_id, codes):
-    """食品安全知会：吃坏肚子/变质 → 区域总、行政总厨、产品研发负责人；异物 → 区域总。"""
+    """食品安全知会：吃坏肚子/变质/用餐安全风险 → 行政总厨、产品研发负责人（区域经理、区域总走“差评上报”）。"""
     try:
         import hq
         c = con.execute('SELECT * FROM cases WHERE case_id=?', (case_id,)).fetchone()
@@ -732,7 +749,8 @@ def food_safety_notice(con, case_id, codes):
                    '门店先对带孩子的桌主动提醒。' if risk else
                    '\n\n请判断是否涉及同批次食材或供应商，需要其他门店一起排查。' if sick
                    else '\n\n请作为下次到店抽查的重点（帽子、头套、操作规范）。'))
-        hq.notify_roles(roles, f'食品安全知会 #{case_id}', text, extra=hq.store_targets(r['门店'], ['区域总'], r.get('门店ID', '')))
+        if roles:                                      # 区域经理、区域总已经收到“差评上报”，这里只知会行政总厨、研发
+            hq.notify_roles(roles, f'食品安全知会 #{case_id}', text)
     except Exception as e:
         log('  食品安全知会发送失败：', e)
 

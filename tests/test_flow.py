@@ -112,8 +112,9 @@ def main():
         m = msgs()
         notice = [x for x in m if '食品安全知会' in (x['title'] or '')]
         check(any('正式上线后发给 行政总厨 陈总厨' in x['text'] for x in notice), '吃坏肚子：知会行政总厨、研发（测试模式发管理员）')
-        check(any('区域总 吴区总' in x['text'] and '行政总厨' not in x['text'].split('\n')[0] for x in notice),
-              '异物：只知会区域总')
+        check(len(notice) == 1, '异物不知会行政总厨、研发（只有吃坏肚子那条知会）')
+        up = [x for x in m if '差评上报' in (x['title'] or '')]
+        check(len(up) == 2 and all('区域经理' in x['text'] and '区域总' in x['text'] for x in up), '食品安全 2 条都上报区域经理、区域总')
         check(not any(x['title'] == '中差评处理汇总' for x in m), '早上不发汇总')
         esc = [x for x in m if x['title'] == '累计升级提醒']
         check(esc and '叉烧' in esc[0]['text'] and '行政总厨' in esc[0]['text'], '上海合生汇叉烧偏甜 3 条 → 行政总厨（合并成一条）')
