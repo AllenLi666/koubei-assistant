@@ -139,6 +139,9 @@ def main():
         r5 = con.execute('SELECT recur_n, recur_prev, recur_key FROM cases WHERE case_id=?', (c5,)).fetchone()
         check(tuple(r5) == (2, c1, 'B1 偏咸·炭烧蜜汁叉烧'), '复发记入数据库（叉烧、蜜汁叉烧统一成菜单名）')
 
+        # 派发时间按评价日期放回 11 月，测试结果不随运行日期变化
+        con.execute("UPDATE cases SET sent_at='2026-11-20T14:00:00+08:00' WHERE case_id=?", (c5,))
+        con.commit()
         print('== 2. 店长申诉、品牌部处理')
         U, G = 'U_0000', 'cidSUP'
         rep = say((U, '管理员', '2', G, '绑定监督群'),

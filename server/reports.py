@@ -275,7 +275,7 @@ def founder_report(con, days, label):
     # 食安和舆情
     risk = []
     for r in con.execute(f"SELECT DISTINCT i.review_id, i.store, i.detail, i.code FROM issues i WHERE i.review_date IN ({ph}) "
-                         "AND i.code IN ('A1','A2','A3')", ds):
+                         "AND i.code IN ('A1','A2','A3','A4')", ds):
         risk.append(f"- 食品安全｜{label_store(con, r['store'])}：{analyze.CODES[r['code']][1]}，{r['detail']}")
     for r in con.execute(f'SELECT store, content, star FROM reviews WHERE review_date IN ({ph}) AND star <= 3', ds):
         if RISK_RX.search(r['content'] or ''):

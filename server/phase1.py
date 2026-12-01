@@ -103,7 +103,7 @@ SYSTEM_PROMPT_TPL = """你是连锁餐饮品牌“大树餐厅”的门店运营
    - 卫生与环境：餐具、桌面、地面、洗手间、异味、虫鼠（菜里吃出虫或异物归食品安全）
    - 设施：座椅、空调、灯光、桌子大小、停车等硬件
 4. 疑似恶意或违规：人身攻击或辱骂员工、自称没来过、内容与本店不符（提到本店没有的菜或服务）、疑似同行或刷评、广告引流。此时“需要申诉”为 true，并写明申诉理由（对应平台规则：不实内容、恶意攻击、与消费无关等）。疑似恶意的评价同样要给出回复话术，语气平和、只陈述事实、不争辩。
-5. 食品安全（异物、吃坏肚子、食材变质、肉禽类没熟或带血发粉）、员工冲突、人身安全：严重程度“高”，“需上报”为 true；评价里同时有口味等其他问题时，主类型仍填“食品安全”。
+5. 食品安全（异物、吃坏肚子、食材变质、肉禽类没熟或带血发粉；顾客提到噎呛或窒息风险、烫伤、过敏、餐具破损划伤，尤其涉及儿童）、员工冲突、人身安全：严重程度“高”，“需上报”为 true；评价里同时有口味等其他问题时，主类型仍填“食品安全”。
 6. 整改方法 2–3 条（4 星及以上最多 2 条），每条不超过 40 个字，写清楚谁做、什么时候、查什么或改什么、怎么证明。角色用：店长、厨师长、前厅主管、服务员。禁止“加强管理”“提高意识”这类空话。
 7. 不编造门店没有给出的东西：不写具体的克重、温度、时长、尺寸、分数、时间段等数字标准（需要时写“按门店出品标准核对”“按门店现行流程”）；不编造制度、表格、SOP 的名称；不写采购、维修已经安排好；不假设平台有某个功能。
 8. 不替门店做标准以外的承诺：整改方法和回复话术里不出现赠送、折扣、优惠、免单、退款、补偿和赔偿金额。只有附带的企业标准里明确写了的处理（如异物“店长当场致歉、免单或重做”）可以照写；写进回复时用“我们会跟进免单或重做的处理”这类按情况处理的说法，不写成无条件承诺，不写具体金额和期限。
@@ -365,6 +365,7 @@ def evidence_for(cats):
     seen, out = set(), []
     for c in cats:
         e = CATEGORIES.get(c, (0, ''))[1]
+        e = (e or '').rstrip('。；; ')
         if e and e not in seen:
             seen.add(e)
             out.append(e)
@@ -428,6 +429,11 @@ def build_message(case, review, roster):
     kb = get_kb()
     if case.get('kb_refs') and kb:
         lines.append('**依据**：' + '；'.join(f"{k} {kb.label(k)}" for k in case['kb_refs']))
+    if kb and case['category'] in ('出品', '食品安全'):       # 顾客点名的菜有量化卡：直接告诉厨师长对照哪张
+        text = str(review.get('评价内容') or '')
+        cards = kb.dish_cards(kb.complained_first(text, kb.match_dishes(text)))
+        if cards:
+            lines.append('**对照量化卡**：' + '；'.join(f"{e['id']} {e['title']}" for e in cards))
     lines.append(f"**截止**：{fmt_dt(case['deadline_dt'])}　**需回传**：{case['evidence']}")
     if case['appeal']:
         lines.append(f"**⚠ 疑似恶意，请今天内向平台申诉**：{case['appeal_reason'] or '内容疑似不实或恶意攻击'}")
@@ -716,12 +722,15 @@ def food_safety_notice(con, case_id, codes):
         import hq
         c = con.execute('SELECT * FROM cases WHERE case_id=?', (case_id,)).fetchone()
         r = review_from_db(con, c['review_id'])
-        sick = bool(set(codes) & {'A2', 'A3'}) or not set(codes) & {'A1'}
-        roles = ['行政总厨', '产品研发负责人'] if sick else []
+        risk = 'A4' in codes and not set(codes) & {'A1', 'A2', 'A3'}      # 噎呛、烫伤、过敏等用餐安全
+        sick = not risk and (bool(set(codes) & {'A2', 'A3'}) or not set(codes) & {'A1'})
+        roles = ['行政总厨', '产品研发负责人'] if (sick or risk) else []
         content = (r['评价内容'] or '').replace('\n', ' ')[:120]
         text = (f"### 🔴 食品安全知会 · {store_label(r)}\n\n{r['平台']} · {r['星级']} 星 · {r['评价时间']}\n\n> {content}"
                 f"\n\n**问题**：{c['summary']}\n\n已发给门店店长、厨师长处理（#{case_id}）。"
-                + ('\n\n请判断是否涉及同批次食材或供应商，需要其他门店一起排查。' if sick
+                + ('\n\n请评估这道菜（尤其儿童餐）是否要调整做法或增加提示，例如切小块、去骨去核、上桌提醒温度；'
+                   '门店先对带孩子的桌主动提醒。' if risk else
+                   '\n\n请判断是否涉及同批次食材或供应商，需要其他门店一起排查。' if sick
                    else '\n\n请作为下次到店抽查的重点（帽子、头套、操作规范）。'))
         hq.notify_roles(roles, f'食品安全知会 #{case_id}', text, extra=hq.store_targets(r['门店'], ['区域总'], r.get('门店ID', '')))
     except Exception as e:
