@@ -94,17 +94,23 @@ SYSTEM_PROMPT_TPL = """你是连锁餐饮品牌“大树餐厅”的门店运营
 规则：
 1. 3.5 星及以下的评价必须处理，绝不能判为“无需处理”。即使只是情绪发泄、没有具体内容，也会拉低门店星级，要归为“情绪发泄或无具体内容”。
 2. 4 星及以上的评价：如果指出了具体问题（如“炒饭偏咸”“等了很久”），按问题类型处理，严重程度为“低”；如果没有任何负面点，类型填“无需处理”。
-3. 类型只能从下面选一个作为主类型，所有涉及的类型都放进“所有类型”：
+3. 类型只能从下面选一个作为主类型，所有涉及的类型都放进“所有类型”，要列全：评价里同时说了菜不好吃和服务差，就是 ["出品", "服务"]；主类型选最严重或顾客最在意的那个：
    食品安全、疑似恶意或违规、卫生与环境、出品、服务、情绪发泄或无具体内容、价格与团购、设施、上菜与排队、无需处理
    各类边界：
    - 出品：口味（咸、淡、甜、腻、腥）、份量少、肉少、温度不对、食材不新鲜、做法或摆盘问题。“量少”“分量不足”一律归出品，不归价格与团购
+   - 顾客主观觉得“不新鲜”“像预制菜”“食材差”，但没说变质、发臭、异味、发霉、吃后不适等具体迹象的，归出品、严重程度“中”，不归食品安全
+   - 食材本身的问题（蔬菜老、肉质异常、规格不对，多半是来货问题）严重程度至少“中”，整改写核对来货、不符的反馈采购
+   - 按整句意思理解，不按关键词归类：如“这么难吃还排队”是说不值得排队，不是排队问题；“玻璃很多”是说装修，不是异物
    - 价格与团购：只用于觉得贵或不值、标价与实收不符、团购券不能用或核销问题、收费不透明
    - 上菜与排队：等位久、上菜慢、上错菜漏菜；服务：态度、响应、专业度
    - 卫生与环境：餐具、桌面、地面、洗手间、异味、虫鼠（菜里吃出虫或异物归食品安全）
    - 设施：座椅、空调、灯光、桌子大小、停车等硬件
 4. 疑似恶意或违规：人身攻击或辱骂员工、自称没来过、内容与本店不符（提到本店没有的菜或服务）、疑似同行或刷评、广告引流。此时“需要申诉”为 true，并写明申诉理由（对应平台规则：不实内容、恶意攻击、与消费无关等）。疑似恶意的评价同样要给出回复话术，语气平和、只陈述事实、不争辩。
-5. 食品安全（异物、吃坏肚子、食材变质、肉禽类没熟或带血发粉；顾客提到噎呛或窒息风险、烫伤、过敏、餐具破损划伤，尤其涉及儿童）、员工冲突、人身安全：严重程度“高”，“需上报”为 true；评价里同时有口味等其他问题时，主类型仍填“食品安全”。
+5. 食品安全（异物、吃坏肚子、食材已经变质发臭、肉禽类没熟或带血发粉；顾客提到噎呛或窒息风险、烫伤、过敏、餐具破损划伤，尤其涉及儿童）、员工冲突、人身安全：严重程度“高”，“需上报”为 true；评价里同时有口味等其他问题时，主类型仍填“食品安全”。
 6. 整改方法 2–3 条（4 星及以上最多 2 条），每条不超过 40 个字，写清楚谁做、什么时候、查什么或改什么、怎么证明。角色用：店长、厨师长、前厅主管、服务员。禁止“加强管理”“提高意识”这类空话。
+   - 门店做不了主的事（新增菜品、改份量规格、出小份或儿童版、套餐内容、定价、到店礼和打卡赠品规则），不让门店去改，写成“店长记录这类建议，每周汇总反馈给品牌部和运营”
+   - 用词像门店同事交代工作：不用“确保”“一定”“务必”；“重新试做确认”这类说法不要每条都用，换成具体动作（如“下一份出品前再尝一次”）
+   - 顾客说的菜名和菜单不一致时（如“龙井大虾”），整改和回复都用附带资料里的菜单正式菜名；对不上菜单的，用“这道虾的菜”这类说法，不照搬顾客的叫法
 7. 不编造门店没有给出的东西：不写具体的克重、温度、时长、尺寸、分数、时间段等数字标准（需要时写“按门店出品标准核对”“按门店现行流程”）；不编造制度、表格、SOP 的名称；不写采购、维修已经安排好；不假设平台有某个功能。
 8. 不替门店做标准以外的承诺：整改方法和回复话术里不出现赠送、折扣、优惠、免单、退款、补偿和赔偿金额。只有附带的企业标准里明确写了的处理（如异物“店长当场致歉、免单或重做”）可以照写；写进回复时用“我们会跟进免单或重做的处理”这类按情况处理的说法，不写成无条件承诺，不写具体金额和期限。
 9. 回复话术（按品牌部要求）：一段写完，80–120 字，最多不超过 130 字，不加标题、不列清单；问题多时挑顾客最在意的两三件点名，措施合并成一两句，不把整改方法逐条复述给顾客；统一用“我们”，客气真诚，像门店同事认真回应，不用公文腔和“亲亲”“尊敬的贵宾”“感谢您的宝贵意见”这类套话，不必每条都以“您好”“感谢反馈”开头。
@@ -337,6 +343,15 @@ def validate(d, review, allowed=None):
         # 只认这次真正给了 AI 的编号（AI 偶尔会编一个没给过的编号）
         refs += [t for t in tags if t != '待补充标准' and t not in refs and (allowed is None or t in allowed)]
         actions.append(a)
+    # 引用了某类问题的品牌部办法，说明评价里有这类问题：补进“所有类型”（食品安全仍要 AI 明确判断）
+    kbm = get_kb()
+    for k in refs:
+        e = kbm.by_id.get(k) if kbm else None
+        code = next(iter(e['types']), '') if e and e['source'].startswith('品牌部') else ''
+        if code[:1] in 'BCDEFG' and code in kbm_types():
+            c2 = kbm.BIG_TO_CAT.get(kbm_types()[code][0], ('',))[0]
+            if c2 and c2 not in cats and cat != NO_ACTION:
+                cats.append(c2)
     sev = d.get('严重程度') if d.get('严重程度') in ('高', '中', '低') else '中'
     if cat == '食品安全':
         sev = '高'
@@ -349,6 +364,26 @@ def validate(d, review, allowed=None):
         'escalate': bool(d.get('需上报')) or cat == '食品安全',
         'kb_refs': refs, 'kb_gaps': gaps,
     }
+
+
+def kbm_types():
+    import kb as _kb
+    return _kb.TYPES
+
+
+def evidence_of(kb_now, refs, cats):
+    """需回传：品牌部办法里写的优先；引用了量化卡的出品问题，份量和用料类改成对照量化卡回传。"""
+    if not kb_now:
+        return evidence_for(cats)
+    cards = [k for k in refs if k in kb_now.by_id and kb_now.by_id[k]['source'] == '出品量化卡']
+    use = refs
+    if cards:
+        use = [k for k in refs if not (kb_now.by_id.get(k, {}).get('source', '').startswith('品牌部')
+                                        and kb_now.by_id[k]['types'] & {'B10', 'B13'})]
+    ev = kb_now.evidence(use, cats)
+    if cards:
+        ev = '；'.join(x for x in (f"对照量化卡 {'、'.join(cards)} 核对后的出品照片或称重记录", ev) if x)
+    return ev or evidence_for(cats)
 
 
 def deadline_for(cats, start):
@@ -378,14 +413,16 @@ def fmt_dt(t):
 
 
 def recipients(info, category):
-    """按问题类型决定发给谁：出品→厨师长；食品安全→店长+厨师长；其他→店长。返回 [(角色, 姓名, 手机号)]。"""
+    """按问题类型决定发给谁：出品→厨师长；食品安全→店长+厨师长；其他→店长。返回 [(角色, 姓名, 手机号)]。
+    category 可以是一个类型，也可以是全部类型：同时有出品和其他问题时，厨师长和店长都发。"""
     info = info or {}
+    cats = [category] if isinstance(category, str) else list(category or [])
     mgr = ('店长', info.get('manager', ''), info.get('manager_mobile', ''))
     chef = ('厨师长', info.get('chef', ''), info.get('chef_mobile', ''))
-    if category == '出品':
-        return [chef] if chef[2] else [mgr]
-    if category == '食品安全':
+    if '食品安全' in cats or ('出品' in cats and len(set(cats) - {'出品'}) > 0):
         return [mgr] + ([chef] if chef[2] else [])
+    if cats == ['出品']:
+        return [chef] if chef[2] else [mgr]
     return [mgr]
 
 
@@ -407,10 +444,11 @@ def store_label(review):
 
 
 def build_message(case, review, roster):
-    info, who = who_for(review['门店'], roster, case.get('category', ''), review.get('门店ID', ''))
+    cats = [case['category']] + [c for c in case.get('categories', []) if c != case['category']]
+    info, who = who_for(review['门店'], roster, cats, review.get('门店ID', ''))
     name = store_label(review)
     sev_tag = {'高': '🔴 高', '中': '🟠 中', '低': '🟢 低'}[case['severity']]
-    lines = [f"### 【差评待处理】{name} · {case['category']}"]
+    lines = [f"### 【差评待处理】{name} · {'、'.join(cats)}"]
     if MODE != 'live':
         verb = '会 @' if CHANNEL == 'group' else '私聊发给'
         lines.append(f"> 测试模式：正式上线后{verb} {who}" if who
@@ -686,7 +724,7 @@ def send_one(con, case_id, roster, stats):
         log(f'  复发检查失败：{e}')
     title, text, info = build_message(case, r, roster)
     try:
-        to = send_case(title, text, info, case['category'])
+        to = send_case(title, text, info, [case['category']] + case['categories'])
         con.execute('UPDATE cases SET sent_at=?, sent_to=?, deadline=?, recur_n=?, recur_prev=?, recur_key=? WHERE case_id=?',
                     (send_at.isoformat(timespec='seconds'), to, case['deadline_dt'].isoformat(timespec='minutes'),
                      recur[0], recur[1]['case_id'] if recur[1] is not None else None,
@@ -860,10 +898,9 @@ def main():
             stats['appeal'] += res['appeal']
             stats['escalate'] += res['escalate']
             ddl = deadline_for(res['categories'], now)
-            info, who = who_for(r['门店'], roster, res['category'], r.get('门店ID', ''))
+            info, who = who_for(r['门店'], roster, [res['category']] + res['categories'], r.get('门店ID', ''))
             kb_now = get_kb()
-            ev = kb_now.evidence(res['kb_refs'], res['categories']) if kb_now else ''   # 品牌部按问题写的“需回传证据”优先
-            case = {**res, 'deadline_dt': ddl, 'evidence': ev or evidence_for(res['categories'])}
+            case = {**res, 'deadline_dt': ddl, 'evidence': evidence_of(kb_now, res['kb_refs'], res['categories'])}
 
             if opt.dry_run:
                 case['case_id'] = '预览'

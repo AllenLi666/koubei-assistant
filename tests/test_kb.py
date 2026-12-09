@@ -115,6 +115,9 @@ def main():
     check('A4' in kb.detect_types('宝宝餐东西巨甜，还有小孩吃了窒息风险很高') and 'A4' in __import__('analyze').FOOD_SAFETY,
           '识别噎呛窒息等用餐安全风险（A4，按食品安全立即发）')
     check(phase1.evidence_for(['服务', '出品']).count('。；') == 0, '需回传多条拼接时不出现“。；”')
+    info = {'manager': '李', 'manager_mobile': '1', 'chef': '王', 'chef_mobile': '2'}
+    check([x[0] for x in phase1.recipients(info, ['出品', '服务'])] == ['店长', '厨师长']
+          and [x[0] for x in phase1.recipients(info, '出品')] == ['厨师长'], '出品加服务的单，店长和厨师长都发')
     v = phase1.validate({'类型': '出品', '整改方法': ['厨师长复核［K001］', '店长巡查［K999］']}, {'星级': 2}, {'K001'})
     check(v['kb_refs'] == ['K001'], '不认 AI 编造的、没给过的编号')
     check({'B8', 'B6', 'D1'} <= set(kb.detect_types('嚼不烂，距离正宗版还差点意思，服务很差')), '识别“嚼不烂”“差点意思”“服务很差”')

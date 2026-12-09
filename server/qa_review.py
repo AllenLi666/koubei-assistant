@@ -16,6 +16,7 @@ import phase1 as p1
 
 SAFETY_RX = re.compile(r'异物|头发|虫|蟑螂|苍蝇|钢丝|玻璃|塑料|拉肚|腹泻|呕吐|吐了|不舒服|食物中毒|变质|馊|发臭|没熟|不熟|带血|血水|'
                        r'窒息|噎|呛到|卡喉|烫伤|烫到|过敏|划伤|割伤')
+SAFETY_RX = re.compile(SAFETY_RX.pattern.replace('玻璃', '玻璃[渣碴片]'))
 
 
 def flags(c, content, kb):
@@ -70,7 +71,8 @@ def export(con, days, path, label):
             stat[f.split('：')[0].split(' ')[0] if '字' not in f else ('回复超长' if '超长' in f else '回复太短')] += 1
         refs = [k for k in (c['kb_refs'] or '').split(',') if k]
         ws.append([c['case_id'], c['review_date'], p1.store_label({'门店': c['store'], '城市': c['city']}), c['platform'],
-                   c['star'], content, c['summary'], c['category'], c['severity'], '是' if c['escalate'] else '',
+                   c['star'], content, c['summary'],
+                   '、'.join(dict.fromkeys([c['category']] + json.loads(c['categories'] or '[]'))), c['severity'], '是' if c['escalate'] else '',
                    '\n'.join(f'{i}. {a}' for i, a in enumerate(json.loads(c['actions'] or '[]'), 1)),
                    '\n'.join(f'{k} {kb.label(k)}' if kb else k for k in refs), c['evidence'] or '', c['reply_text'] or '',
                    len(c['reply_text'] or ''), f"第 {c['recur_n']} 次" if (c['recur_n'] or 0) >= 2 else '',
