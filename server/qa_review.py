@@ -125,3 +125,130 @@ def export(con, days, path, label):
     wb.move_sheet('概况', offset=-1)
     wb.save(path)
     return n, stat
+
+
+# ---------------- 复跑对比：用现在的规则和知识库重新分析已派发的单，不发送、不改数据库 ----------------
+WORDY_RX = re.compile(r'确保|一定|务必|重新试做确认')
+
+
+def _types(cat, cats):
+    return '、'.join(dict.fromkeys([cat] + list(cats or [])))
+
+
+def rerun_export(con, days, path, label, workers=4):
+    import concurrent.futures as cf
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.worksheet.datavalidation import DataValidation
+    kb = p1.get_kb()
+    ds = [d.isoformat() for d in days]
+    ph = ','.join('?' * len(ds))
+    rows = con.execute(f"""SELECT c.*, r.content AS full_content, r.review_date, r.city
+                           FROM cases c JOIN reviews r ON r.review_id = c.review_id
+                           WHERE c.sent_at IS NOT NULL AND r.review_date IN ({ph}) ORDER BY c.case_id""", ds).fetchall()
+    p1.log(f'复跑 {len(rows)} 单（{label}），只重新分析，不发送、不改记录……')
+
+    def one(c):
+        try:
+            res, _ = p1.ai_classify(p1.review_from_db(con_ro(), c['review_id']), use_kb=True)
+            return c['case_id'], res
+        except Exception as e:  # 单条失败不影响其他
+            return c['case_id'], {'error': str(e)}
+
+    # sqlite 连接不能跨线程：每个线程自己开只读连接
+    import sqlite3
+    import threading
+    local = threading.local()
+
+    def con_ro():
+        if not hasattr(local, 'con'):
+            local.con = sqlite3.connect(p1.DB_PATH)
+            local.con.row_factory = sqlite3.Row
+        return local.con
+
+    new = {}
+    with cf.ThreadPoolExecutor(workers) as ex:
+        for i, (cid, res) in enumerate(ex.map(one, rows), 1):
+            new[cid] = res
+            if i % 10 == 0:
+                p1.log(f'  已复跑 {i}/{len(rows)}')
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = '新旧对比'
+    head = ['单号', '日期', '门店', '星级', '顾客原话（全文）', '原：类型', '新：类型', '原：严重程度', '新：严重程度',
+            '原：整改方法', '新：整改方法', '新：依据的标准', '原：需回传', '新：需回传', '新：回复话术', '变化', '新结果的系统提醒',
+            '新结果对吗', '比原来好吗', '意见']
+    ws.append(head)
+    stat = Counter()
+    for c in rows:
+        content = c['full_content'] or c['content'] or ''
+        r = new.get(c['case_id']) or {}
+        if not r or r.get('error'):
+            stat['复跑失败'] += 1
+            ws.append([c['case_id'], c['review_date'], p1.store_label({'门店': c['store'], '城市': c['city']}), c['star'],
+                       content] + [''] * 10 + ['复跑失败：' + str(r.get('error', '没有结果'))[:80]] + [''] * 4)
+            continue
+        old_t = _types(c['category'], json.loads(c['categories'] or '[]'))
+        new_t = _types(r['category'], r['categories'])
+        old_acts = json.loads(c['actions'] or '[]')
+        ev = p1.evidence_of(kb, r['kb_refs'], r['categories'])
+        ch = []
+        if old_t != new_t:
+            ch.append(f'类型：{old_t} → {new_t}')
+            stat['类型变了'] += 1
+        if c['severity'] != r['severity']:
+            ch.append(f"严重程度：{c['severity']} → {r['severity']}")
+            stat['严重程度变了'] += 1
+        if (c['category'] == '食品安全') != (r['category'] == '食品安全'):
+            stat['食品安全' + ('新增' if r['category'] == '食品安全' else '取消')] += 1
+        stat['原：多个类型'] += '、' in old_t
+        stat['新：多个类型'] += '、' in new_t
+        stat['原：整改有“确保”等'] += any(WORDY_RX.search(a) for a in old_acts)
+        stat['新：整改有“确保”等'] += any(WORDY_RX.search(a) for a in r['actions'])
+        fake = {'categories': json.dumps(r['categories'], ensure_ascii=False), 'category': r['category'],
+                'severity': r['severity'], 'reply_text': r['reply'], 'actions': json.dumps(r['actions'], ensure_ascii=False),
+                'kb_refs': ','.join(r['kb_refs'])}
+        fl = flags(fake, content, kb)
+        ws.append([c['case_id'], c['review_date'], p1.store_label({'门店': c['store'], '城市': c['city']}), c['star'], content,
+                   old_t, new_t, c['severity'], r['severity'],
+                   '\n'.join(f'{i}. {a}' for i, a in enumerate(old_acts, 1)),
+                   '\n'.join(f'{i}. {a}' for i, a in enumerate(r['actions'], 1)),
+                   '\n'.join(f'{k} {kb.label(k)}' if kb else k for k in r['kb_refs']),
+                   c['evidence'] or '', ev, f"{r['reply']}（{len(r['reply'])}字）" if r['reply'] else '',
+                   '\n'.join(ch), '\n'.join(fl), '', '', ''])
+    widths = [7, 11, 20, 6, 46, 12, 12, 8, 8, 40, 40, 28, 28, 28, 40, 24, 26, 9, 10, 30]
+    fill_in, chg = PatternFill('solid', fgColor='FFF2CC'), PatternFill('solid', fgColor='DDEBF7')
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[ws.cell(1, i).column_letter].width = w
+    for row in ws.iter_rows():
+        for cell in row:
+            cell.font = Font(name='Arial', size=10, bold=cell.row == 1)
+            cell.alignment = Alignment(wrap_text=True, vertical='top')
+            if cell.row == 1:
+                cell.fill = PatternFill('solid', fgColor='D9E1F2')
+            elif cell.column >= 18:
+                cell.fill = fill_in
+            elif cell.column == 16 and cell.value:
+                cell.fill = chg
+    ws.freeze_panes = 'F2'
+    if ws.max_row > 1:
+        ws.auto_filter.ref = ws.dimensions
+        dv1 = DataValidation(type='list', formula1='"对,不对,一般"', allow_blank=True)
+        dv2 = DataValidation(type='list', formula1='"更好,一样,更差"', allow_blank=True)
+        ws.add_data_validation(dv1)
+        ws.add_data_validation(dv2)
+        dv1.add(f'R2:R{ws.max_row}')
+        dv2.add(f'S2:S{ws.max_row}')
+    wsum = wb.create_sheet('概况', 0)
+    for ln in [[f'复跑对比 {label}'], ['用现在的规则和知识库重新分析这段时间已派发的单；只做对比，没有发给门店，也没有改原来的记录'], [],
+               ['单数', len(rows)]] + [[k, v] for k, v in stat.most_common()] + [
+               [], ['怎么看'],
+               ['1. 先筛“变化”不为空的行（蓝底），看新判断是不是对的'],
+               ['2. 黄色列选“新结果对吗”“比原来好吗”，不对的写意见'],
+               ['3. 填好交回，用来继续调整规则']]:
+        wsum.append(ln)
+    wsum.column_dimensions['A'].width = 60
+    wsum.cell(1, 1).font = Font(name='Arial', bold=True, size=13)
+    wb.save(path)
+    return len(rows), stat

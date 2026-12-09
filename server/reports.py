@@ -479,10 +479,28 @@ def main():
     ap.add_argument('--final', action='store_true', help='门店绩效定版：锁定后不再接受申诉')
     ap.add_argument('--week', help='那一周的周一，如 2026-11-09；默认上一周')
     ap.add_argument('--print', dest='dry', action='store_true', help='只打印，不发送')
+    ap.add_argument('--from', dest='frm', help='派发质检：起始日期，如 2026-11-30（和 --to 一起用，代替 --week）')
+    ap.add_argument('--to', help='派发质检：结束日期，如 2026-12-07')
+    ap.add_argument('--rerun', action='store_true', help='派发质检：用现在的规则重新分析，出新旧对比表（不发送、不改记录）')
     o = ap.parse_args()
     con = p1.db_connect()
     analyze.ensure_tables(con)
     days, label = week_range(o.week)
+    if o.kind == '派发质检' and o.frm:
+        d0, d1 = dt.date.fromisoformat(o.frm), dt.date.fromisoformat(o.to or o.frm)
+        days = [d0 + dt.timedelta(days=i) for i in range((d1 - d0).days + 1)]
+        label = f'{d0.month}/{d0.day}–{d1.month}/{d1.day}'
+    if o.kind == '派发质检' and o.rerun:
+        REPORT_DIR.mkdir(parents=True, exist_ok=True)
+        path = REPORT_DIR / f"复跑对比_{label.replace('/', '-').replace('–', '_')}.xlsx"
+        n, stat = qa_review.rerun_export(con, days, path, label)
+        text = (f'#### 复跑对比 {label}\n\n用现在的规则重新分析了 {n} 单（没有发给门店）：'
+                + ('，'.join(f'{k} {v}' for k, v in stat.most_common()) or '无变化') + f'\n\n表格：{path.name}')
+        print(text + f'\n\n表格：{path}')
+        if not o.dry:
+            hq.notify_roles([], '复跑对比', text)
+            hq.send_file_roles([], path)
+        return
     if o.kind == '门店绩效':
         today = dt.datetime.now(p1.TZ).date()
         month = o.month or (today.replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')

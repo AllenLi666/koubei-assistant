@@ -200,6 +200,18 @@ def main():
         check('整改没有引用任何标准' in (q5['系统提醒（建议重点看）'] or ''), '系统提醒：整改没引用标准')
         check(any((m.get('file') or '').startswith('派发质检') for m in state()['msgs']), '质检表发给管理员')
 
+        before = con.execute('SELECT category, actions, sent_at FROM cases WHERE case_id=?', (c5,)).fetchone()
+        nmsg = len(state()['msgs'])
+        p = run('reports.py', '派发质检', '--from', '2026-11-16', '--to', '2026-11-22', '--rerun', '--print')
+        f = tmp / 'data' / 'reports' / '复跑对比_11-16_11-22.xlsx'
+        check(p.returncode == 0 and f.exists(), '复跑对比表生成（按日期范围）')
+        wr = load_workbook(f, read_only=True)
+        rr = list(wr['新旧对比'].iter_rows(values_only=True))
+        check(wr.sheetnames == ['概况', '新旧对比'] and any(r[0] == c5 for r in rr[1:]) and rr[0][5:7] == ('原：类型', '新：类型'),
+              '复跑表：概况 + 新旧对比，每单一行')
+        check(tuple(con.execute('SELECT category, actions, sent_at FROM cases WHERE case_id=?', (c5,)).fetchone()) == tuple(before)
+              and len(state()['msgs']) == nmsg, '复跑不改原记录、不发消息')
+
         print('== 4. 门店绩效初版 → 定版')
         p = run('reports.py', '门店绩效', '--month', '2026-11')
         f = tmp / 'data' / 'reports' / '门店绩效_2026-11_初版.xlsx'
