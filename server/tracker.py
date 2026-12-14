@@ -152,15 +152,17 @@ def to_supervision(title, text, images=()):
     return 'admin'
 
 
-def notify_person(role_name, mobile, title, text, who_desc=''):
-    """发给店长 / 区域经理 / 区域总。测试模式或没有手机号时发给管理员。"""
-    if p1.MODE == 'live' and mobile:
+def notify_person(role_name, mobile, title, text, who_desc='', info=None):
+    """发给店长 / 区域经理 / 区域总。测试模式（试点模式下的非试点门店）或没有手机号时发给管理员。"""
+    live = p1.live_for(info) if info is not None else p1.MODE == 'live'
+    if live and mobile:
         DT.markdown(title, text, mobiles=[mobile])
         return mobile
-    if p1.MODE == 'live':
+    if live:
         text = f'> ⚠ 人员名单里没有{role_name}的手机号，先发给你\n\n' + text
     else:
-        text = f'> 测试模式：正式上线后发给 {who_desc or role_name}\n\n' + text
+        tag = '非试点门店' if p1.MODE == 'pilot' else '测试模式'
+        text = f'> {tag}：正式上线后发给 {who_desc or role_name}\n\n' + text
     DT.markdown(title, text)
     return ','.join(admins())
 
@@ -456,7 +458,7 @@ def handle_group(con, mobile, nick, conv_id, text):
         event(con, case['case_id'], '验收通过', nick, note)
         notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 验收通过',
                       f'### #{case["case_id"]} 验收通过 ✅\n\n{label} · {case["category"]}'
-                      + (f'\n\n品牌部意见：{note}' if note else ''), f'{label}店长 {info.get("manager", "")}')
+                      + (f'\n\n品牌部意见：{note}' if note else ''), f'{label}店长 {info.get("manager", "")}', info)
         p1.export_ledger(con)
         return f'#{case["case_id"]} 已验收通过，已通知店长。'
     # 退回
@@ -472,12 +474,12 @@ def handle_group(con, mobile, nick, conv_id, text):
     notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 被退回',
                   f'### #{case["case_id"]} 被退回，请重新整改 ↩️\n\n{label} · {case["category"]}\n\n'
                   f'**退回原因**：{note}\n\n**新的截止时间**：{p1.fmt_dt(ddl)}\n\n'
-                  f'处理完后直接回复：#{case["case_id"]} + 执行情况，可附照片', f'{label}店长 {info.get("manager", "")}')
+                  f'处理完后直接回复：#{case["case_id"]} + 执行情况，可附照片', f'{label}店长 {info.get("manager", "")}', info)
     extra = ''
     if n >= 2:
         notify_person('区域总', info.get('area_head_mobile'), f'#{case["case_id"]} 已退回 {n} 次',
                       f'### #{case["case_id"]} 已被退回 {n} 次\n\n' + case_brief(con, case) + f'\n\n**本次退回原因**：{note}',
-                      f'区域总 {info.get("area_head", "")}')
+                      f'区域总 {info.get("area_head", "")}', info)
         extra = f'这是第 {n} 次退回，已通知区域总。'
     p1.export_ledger(con)
     return f'#{case["case_id"]} 已退回，已通知店长，新的截止时间 {p1.fmt_dt(ddl)}。{extra}'
@@ -499,7 +501,7 @@ def handle_exclude(con, case, action, note, nick):
     label = store_label(con, case)
     notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 申诉结果',
                   f'### #{case["case_id"]} 绩效申诉：' + ('已剔除，不计入本店绩效 ✅' if ex else '未通过')
-                  + f'\n\n{label} · {case["category"]}\n\n品牌部意见：{note}', f'{label}店长 {info.get("manager", "")}')
+                  + f'\n\n{label} · {case["category"]}\n\n品牌部意见：{note}', f'{label}店长 {info.get("manager", "")}', info)
     return f'#{case["case_id"]} ' + ('已剔除，不计入门店绩效' if ex else '申诉已驳回') + '，已通知店长。'
 
 
@@ -543,7 +545,7 @@ def tick(force=False):
     over_72 = []
 
     def add(role, mob, who, kind, line):
-        batches.setdefault((role, mob or '', who), []).append((kind, line))
+        batches.setdefault((role, mob or '', who, p1.live_for(info)), []).append((kind, line))
 
     for c in rows:
         ddl = parse_dt(c['deadline'])
@@ -583,7 +585,7 @@ def tick(force=False):
     n = 0
     titles = {'remind': f'⏰ 还有不到 {REMIND_BEFORE_H:g} 小时截止', 'overdue': '⚠ 已逾期，请尽快处理',
               'esc': '⚠ 逾期未处理，请督促'}
-    for (role, mob, who), items in batches.items():
+    for (role, mob, who, live), items in batches.items():
         parts = []
         for kind in ('overdue', 'esc', 'remind'):
             lines = [l for k, l in items if k == kind]
@@ -591,7 +593,8 @@ def tick(force=False):
                 parts.append(f'**{titles[kind]}（{len(lines)} 条）**\n\n' + '\n\n'.join(f'- {l}' for l in lines[:30])
                              + (f'\n\n……另有 {len(lines) - 30} 条' if len(lines) > 30 else ''))
         foot = '\n\n处理完直接回复：#编号 + 执行情况，可附照片；发“待办”查看全部' if role == '店长' else ''
-        notify_person(role, mob, f'差评处理提醒（{len(items)} 条）', f'### 差评处理提醒\n\n' + '\n\n'.join(parts) + foot, who)
+        notify_person(role, mob, f'差评处理提醒（{len(items)} 条）', f'### 差评处理提醒\n\n' + '\n\n'.join(parts) + foot, who,
+                      {'pilot': '是'} if live else {})
         n += 1
     if over_72:
         to_supervision('超期未办', f'### ⚠ 逾期超过 {ESC_H[2]:g} 小时仍未处理（{len(over_72)} 条）\n\n' + '\n\n'.join(
@@ -669,7 +672,7 @@ def listen():
     cred = dingtalk_stream.Credential(DT.app_key, DT.app_secret)
     client = dingtalk_stream.DingTalkStreamClient(cred)
     client.register_callback_handler(dingtalk_stream.ChatbotMessage.TOPIC, Handler())
-    log(f'执行追踪已启动（{"正式" if p1.MODE == "live" else "测试"}模式），等待钉钉消息…')
+    log(f'执行追踪已启动（{ {"live": "正式", "pilot": "试点"}.get(p1.MODE, "测试")}模式），等待钉钉消息…')
     client.start_forever()
 
 

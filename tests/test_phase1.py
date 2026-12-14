@@ -145,6 +145,32 @@ def main():
 
         ledger = (tmp / 'data' / '执行台账.csv').read_text(encoding='utf-8-sig')
         check(ledger.splitlines()[0].startswith('编号,城市,门店'), '执行台账含城市列')
+
+        print('== 4. 试点模式：只有试点门店 @ 店长，其他门店不 @、注明非试点')
+        from openpyxl import load_workbook
+        wb = load_workbook(tmp / 'config' / '门店人员名单.xlsx')
+        ws = wb.worksheets[0]
+        for r in range(2, 6):
+            ws.cell(r, 16).value = '是' if ws.cell(r, 4).value == '大树餐厅（景枫中心店）' else '否'
+        wb.save(tmp / 'config' / '门店人员名单.xlsx')
+        log.write_text('')
+        (tmp / '.env').write_text(envfile.replace('DISPATCH_MODE=test', 'DISPATCH_MODE=pilot'), encoding='utf-8')
+        p = run(tmp, env_live, '--date', '2026-11-09', '--resend', '--no-notify')
+        check('试点门店：大树餐厅（景枫中心店）' in p.stdout + p.stderr, '日志列出试点门店')
+        msgs = [m for m in read_log(log) if m['kind'] == 'group']
+        by_title = {m['title']: m for m in msgs}
+        jf = by_title.get('南京·大树餐厅（景枫中心店）·卫生与环境', {})
+        check(jf.get('at') == ['13811112222'] and '非试点' not in jf.get('text', ''), '试点门店 @ 王店长')
+        hs = by_title.get('北京·大树餐厅（合生汇店）·食品安全', {})
+        check(hs.get('at') == [] and '非试点门店：正式上线后' in hs.get('text', ''), '非试点门店不 @，注明非试点')
+        import sqlite3
+        db = sqlite3.connect(tmp / 'data' / 'koubei.db')
+        modes = dict(db.execute("SELECT store, mode FROM cases WHERE store LIKE '%景枫%' OR store LIKE '%合生汇%'").fetchall())
+        check(modes.get('大树餐厅（景枫中心店）') == 'live' and modes.get('大树餐厅（合生汇店）') == 'test',
+              '试点门店的单记为正式，其他记为测试（只有试点门店进台账和绩效）')
+        p = run(tmp, env_live, '--check-roster')
+        check('试点门店 1 家：大树餐厅（景枫中心店）' in p.stdout and '✓ 店长 王店长' in p.stdout, '名单检查：列出试点门店和店长')
+        check('区域经理' in p.stdout and '没填手机号' in p.stdout and p.returncode == 1, '名单检查：缺手机号会报出来')
     finally:
         mock.terminate()
     print(f'\n{"全部通过" if not failures else f"{len(failures)} 项失败"}（临时目录 {tmp}）')

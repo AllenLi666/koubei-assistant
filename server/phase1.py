@@ -10,6 +10,8 @@
        发到哪里（DISPATCH_CHANNEL）：配置了群机器人（DINGTALK_GROUP_WEBHOOK）就发到钉钉群，否则私聊
        测试模式（DISPATCH_MODE=test，默认）：发群但不 @ 任何人；私聊则只发给你
        正式模式（DISPATCH_MODE=live）：发群并 @ 对应店长；私聊则发给店长本人
+       试点模式（DISPATCH_MODE=pilot）：人员名单里“是否试点门店”填“是”的门店按正式模式发给真人，
+                                       其他门店照测试模式发给管理员；全公司汇总类报表仍只发管理员
      同时更新执行台账 data/执行台账.csv
 
 用法：
@@ -240,6 +242,19 @@ def roster_get(roster, store, store_id=''):
     return info
 
 
+def is_pilot(info):
+    return str((info or {}).get('pilot') or '').strip() in ('是', '试点', 'Y', 'y', '1', 'yes', 'YES')
+
+
+def live_for(info):
+    """这家门店的消息是否发给真人：正式模式全部；试点模式只有试点门店。"""
+    return MODE == 'live' or (MODE == 'pilot' and is_pilot(info))
+
+
+def pilot_names(roster):
+    return sorted({v['store'] for v in roster.values() if is_pilot(v)})
+
+
 # ---------------- AI ----------------
 def ai_classify(review, use_kb=True):
     if not AI_KEY:
@@ -449,9 +464,10 @@ def build_message(case, review, roster):
     name = store_label(review)
     sev_tag = {'高': '🔴 高', '中': '🟠 中', '低': '🟢 低'}[case['severity']]
     lines = [f"### 【差评待处理】{name} · {'、'.join(cats)}"]
-    if MODE != 'live':
+    if not live_for(info):
         verb = '会 @' if CHANNEL == 'group' else '私聊发给'
-        lines.append(f"> 测试模式：正式上线后{verb} {who}" if who
+        tag = '非试点门店' if MODE == 'pilot' else '测试模式'
+        lines.append(f"> {tag}：正式上线后{verb} {who}" if who
                      else f"> 测试模式：这家门店还不在人员名单里，补充后正式上线才能发给店长")
     elif not (info or {}).get('manager_mobile'):
         lines.append("> ⚠ 这家门店不在人员名单里（或没有店长手机号），没能通知到店长，请补充名单"
@@ -512,13 +528,14 @@ def group_send(title, text, at_mobiles=None):
 
 def send_case(title, text, info, category=''):
     mobiles = [m for _, _, m in recipients(info, category) if m]
+    live = live_for(info)
     if CHANNEL == 'group':
         at = []
-        if MODE == 'live':
+        if live:
             at = mobiles or list(rb.DT.mobiles)  # 名单里没有这家店：@ 管理员
         group_send(title, text, at)
         return 'group' + (f":{','.join(at)}" if at else '')
-    if MODE == 'live':
+    if live:
         if mobiles:
             rb.DT.send('sampleMarkdown', {'title': title, 'text': text}, mobiles=mobiles)
             return ','.join(mobiles)
@@ -725,15 +742,16 @@ def send_one(con, case_id, roster, stats):
     title, text, info = build_message(case, r, roster)
     try:
         to = send_case(title, text, info, [case['category']] + case['categories'])
-        con.execute('UPDATE cases SET sent_at=?, sent_to=?, deadline=?, recur_n=?, recur_prev=?, recur_key=? WHERE case_id=?',
+        con.execute('UPDATE cases SET sent_at=?, sent_to=?, deadline=?, recur_n=?, recur_prev=?, recur_key=?, mode=? '
+                    'WHERE case_id=?',
                     (send_at.isoformat(timespec='seconds'), to, case['deadline_dt'].isoformat(timespec='minutes'),
                      recur[0], recur[1]['case_id'] if recur[1] is not None else None,
-                     ledger.key_label(recur[2]) if recur[2] else None, case_id))
+                     ledger.key_label(recur[2]) if recur[2] else None, 'live' if live_for(info) else 'test', case_id))
         con.commit()
         if recur[0] >= 2:
-            recur_notice(r, case_id, case['recur_line'])
+            recur_notice(r, case_id, case['recur_line'], live_for(info))
         if case['escalate']:
-            escalate_notice(r, case_id, case)
+            escalate_notice(r, case_id, case, live_for(info))
         stats['sent'] += 1
         log(f'  ✓ #{case_id} {store_label(r)} {r["星级"]}星 → {case["category"]}（{case["severity"]}）已发送')
         time.sleep(3.5 if CHANNEL == 'group' else 1.2)
@@ -744,7 +762,7 @@ def send_one(con, case_id, roster, stats):
         return False
 
 
-def escalate_notice(r, case_id, case):
+def escalate_notice(r, case_id, case, live=None):
     """上报：同时发给这家店的区域经理、区域总（测试模式发管理员）。门店照常处理，上报是让上级知道并跟进。"""
     try:
         import hq
@@ -754,19 +772,20 @@ def escalate_notice(r, case_id, case):
                 f" · 严重程度 {case['severity']}\n\n> {content}\n\n{problem}"
                 f"已发给门店处理（#{case_id}），截止 {fmt_dt(case['deadline_dt'])}。请跟进门店处理，必要时到店核实。")
         hq.notify_roles([], f'差评上报 #{case_id}', text,
-                        extra=hq.store_targets(r['门店'], ['区域经理', '区域总'], r.get('门店ID', '')))
+                        extra=hq.store_targets(r['门店'], ['区域经理', '区域总'], r.get('门店ID', '')), live=live)
     except Exception as e:
         log('  上报发送失败：', e)
 
 
-def recur_notice(r, case_id, line):
+def recur_notice(r, case_id, line, live=None):
     """复发抄送区域经理（测试模式发管理员）。"""
     try:
         import hq
         content = (r['评价内容'] or '').replace('\n', ' ')[:120]
         text = (f"### 🔁 复发抄送 · {store_label(r)}\n\n{r['平台']} · {r['星级']} 星 · {r['评价时间']}\n\n> {content}"
                 f"\n\n{line}\n\n已发给门店处理（#{case_id}），请跟进门店为什么没管住。")
-        hq.notify_roles([], f'复发抄送 #{case_id}', text, extra=hq.store_targets(r['门店'], ['区域经理'], r.get('门店ID', '')))
+        hq.notify_roles([], f'复发抄送 #{case_id}', text, extra=hq.store_targets(r['门店'], ['区域经理'], r.get('门店ID', '')),
+                        live=live)
     except Exception as e:
         log('  复发抄送失败：', e)
 
@@ -788,7 +807,7 @@ def food_safety_notice(con, case_id, codes):
                    '\n\n请判断是否涉及同批次食材或供应商，需要其他门店一起排查。' if sick
                    else '\n\n请作为下次到店抽查的重点（帽子、头套、操作规范）。'))
         if roles:                                      # 区域经理、区域总已经收到“差评上报”，这里只知会行政总厨、研发
-            hq.notify_roles(roles, f'食品安全知会 #{case_id}', text)
+            hq.notify_roles(roles, f'食品安全知会 #{case_id}', text, live=(c['mode'] == 'live'))
     except Exception as e:
         log('  食品安全知会发送失败：', e)
 
@@ -802,7 +821,47 @@ def send_queued(con, roster, stats, limit):
         send_one(con, row['case_id'], roster, stats)
 
 
+def check_roster():
+    """上线前检查名单：试点门店的人员手机号是否填全、能否在钉钉里找到。不发任何消息。"""
+    roster = load_roster()
+    if not roster:
+        print(f'没有找到人员名单 {ROSTER_PATH}')
+        return 1
+    stores = {id(v): v for v in roster.values()}.values()
+    pilots = [v for v in stores if is_pilot(v)]
+    print(f'当前模式：{ {"live": "正式", "pilot": "试点"}.get(MODE, "测试")}　名单门店 {len(stores)} 家，'
+          f'试点门店 {len(pilots)} 家：{"、".join(v["store"] for v in pilots) or "无"}')
+    bad = 0
+    for v in (pilots if MODE != 'live' else stores):
+        print(f'\n【{v.get("city", "")} {v["store"]}】美团ID {v.get("store_id") or "（未填，同名门店会认错）"}')
+        for role, nk, mk in (('店长', 'manager', 'manager_mobile'), ('厨师长', 'chef', 'chef_mobile'),
+                             ('区域经理', 'area_mgr', 'area_mgr_mobile'), ('区域总', 'area_head', 'area_head_mobile')):
+            name, mob = v.get(nk, ''), (v.get(mk) or '').split('.')[0]
+            if not mob:
+                print(f'  ✗ {role} {name}：没填手机号' + ('（出品问题会改发店长）' if role == '厨师长' else ''))
+                bad += role != '厨师长'
+                continue
+            try:
+                rb.DT.userid(mob)
+                print(f'  ✓ {role} {name} {mob[:3]}****{mob[-4:]}：钉钉能找到')
+            except Exception as e:
+                print(f'  ✗ {role} {name} {mob[:3]}****{mob[-4:]}：{e}')
+                bad += 1
+    try:
+        import hq
+        h = {r: [n for n, m in ps if n and m] for r, ps in hq.load_hq().items() if r in hq.ROLES}
+        h = {r: ns for r, ns in h.items() if ns}
+        print('\n【总部人员】' + ('；'.join(f'{r} {"、".join(ns)}' for r, ns in h.items()) if h else '没有填')
+              + '（试点期间，试点门店的上报、复发、食品安全知会会发给他们；周报等汇总仍发管理员）')
+    except Exception as e:
+        print('总部人员表读取失败：', e)
+    print('\n' + ('全部正常，可以开始试点。' if not bad else f'有 {bad} 处问题，请改好名单再检查。'))
+    return 1 if bad else 0
+
+
 def main():
+    if '--check-roster' in sys.argv:
+        sys.exit(check_roster())
     ap = argparse.ArgumentParser()
     ap.add_argument('--date', '-d', default='')
     ap.add_argument('--dry-run', action='store_true')
@@ -815,12 +874,16 @@ def main():
 
     days, label = rb.resolve_range(opt.date)
     roster = load_roster()
-    log(f'处理范围：{label}　模式：{"正式" if MODE == "live" else "测试"}　'
+    log(f'处理范围：{label}　模式：{ {"live": "正式", "pilot": "试点"}.get(MODE, "测试")}　'
         f'发送到：{"钉钉群" if CHANNEL == "group" else "私聊"}　'
         f'人员名单：{"已加载 " + str(len(roster)) + " 家门店" if roster else "未配置"}'
         + ('　（早上：只发食品安全，其余下午发）' if opt.queue else '') + ('　（下午：发送排队的差评）' if opt.send_queued else ''))
-    if MODE == 'live' and not roster:
-        raise RuntimeError(f'正式模式需要门店人员名单，没有找到 {ROSTER_PATH}')
+    if MODE in ('live', 'pilot') and not roster:
+        raise RuntimeError(f'正式/试点模式需要门店人员名单，没有找到 {ROSTER_PATH}')
+    if MODE == 'pilot':
+        if not pilot_names(roster):
+            raise RuntimeError('试点模式：人员名单里没有“是否试点门店”填“是”的门店')
+        log(f'试点门店：{"、".join(pilot_names(roster))}（其他门店发给管理员）')
 
     con = db_connect()
     stats = {'total': 0, 'candidates': 0, 'handled': 0, 'no_action': 0, 'sent': 0, 'skipped_dup': 0, 'queued': 0,
@@ -912,7 +975,7 @@ def main():
                       json.dumps(res['categories'], ensure_ascii=False), res['severity'], res['summary'],
                       json.dumps(res['actions'], ensure_ascii=False), case['evidence'], res['reply'],
                       int(res['appeal']), res['appeal_reason'], int(res['escalate']),
-                      ddl.isoformat(timespec='minutes'), '待处理', (info or {}).get('manager', ''), MODE,
+                      ddl.isoformat(timespec='minutes'), '待处理', (info or {}).get('manager', ''), 'live' if live_for(info) else 'test',
                       '待申诉' if res['appeal'] else '', AI_MODEL, raw)
             if old:
                 con.execute("""UPDATE cases SET store=?, platform=?, star=?, review_time=?, content=?, category=?,
@@ -975,7 +1038,9 @@ def daily_notify(con, opt, days, label, stats):
     txt = summary_text(con, days, label)
     if stats['missing_days']:
         txt += f"\n\n⚠ 缺少评价文件：{'、'.join(stats['missing_days'])}"
-    if MODE != 'live':
+    if MODE == 'pilot':
+        txt += f"\n\n> 试点模式：只有试点门店（{'、'.join(pilot_names(load_roster()))}）发给了店长，其他门店发给管理员"
+    elif MODE != 'live':
         txt += ('\n\n> 测试模式：没有 @ 店长' if CHANNEL == 'group'
                 else '\n\n> 测试模式：差评消息只私聊发给了管理员，没有发给店长')
     try:

@@ -216,21 +216,28 @@ def run(con, ref_day=None):
     con.commit()
 
     sent = 0
+    live_out = out if p1.MODE == 'live' else {}
+    if p1.MODE == 'pilot':                        # 试点：只发给试点门店本店人员的提醒照常发，其余合并给管理员
+        pm = {v.get(k) for v in p1.load_roster().values() if p1.is_pilot(v)
+              for k in ('manager_mobile', 'chef_mobile', 'area_mgr_mobile', 'area_head_mobile') if v.get(k)}
+        live_out = {k: v for k, v in out.items() if not k[0] and k[1] and all(t[1] in pm for t in k[1])}
+        out = {k: v for k, v in out.items() if k not in live_out}
     if out and p1.MODE != 'live':                 # 测试模式：全部合并成一条发给管理员，不刷屏
         parts = []
+        tag = '试点模式（非试点门店及总部汇总）' if p1.MODE == 'pilot' else '测试模式'
         for (roles, extra, title), lines in out.items():
             who = '、'.join(list(roles) + [t[0] for t in extra])
             parts.append(f'**{title}**（正式上线后发给 {who}）\n\n' + '\n\n'.join(f'- {l}' for l in lines[:20]))
         parts = parts[:12] + ([f'……另有 {len(parts) - 12} 组，正式上线后分别发给各自负责人'] if len(parts) > 12 else [])
-        p1.rb.DT.markdown('累计升级提醒', '> 测试模式：以下提醒正式上线后分别发给对应负责人\n\n### 累计升级提醒\n\n'
+        p1.rb.DT.markdown('累计升级提醒', f'> {tag}：以下提醒正式上线后分别发给对应负责人\n\n### 累计升级提醒\n\n'
                           + '\n\n'.join(parts))
-        return 1
-    for (roles, extra, title), lines in out.items():
+        sent = 1
+    for (roles, extra, title), lines in live_out.items():
         text = f'### {title}\n\n' + '\n\n'.join(f'- {l}' for l in lines[:30])
         if title.startswith('同类问题'):
             text += '\n\n这些问题来自本月的中差评和好评里的小问题，请在本周内排查原因并在周报里跟进。'
         try:
-            hq.notify_roles(list(roles), title, text, extra=list(extra))
+            hq.notify_roles(list(roles), title, text, extra=list(extra), live=True)
             sent += 1
         except Exception as e:
             p1.log('  升级消息发送失败：', e)

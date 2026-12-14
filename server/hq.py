@@ -5,6 +5,7 @@
 人员名单（config/门店人员名单.xlsx）里加一张表“总部人员”：角色、姓名、钉钉手机号、备注。
 同一角色可以有多人（多行）。角色名用下面 ROLES 里的写法。
 测试模式（DISPATCH_MODE=test）：所有消息发给管理员，并注明正式上线后发给谁。
+试点模式（DISPATCH_MODE=pilot）：关于试点门店的单条消息（live=True）发给真人，其余发给管理员。
 """
 import phase1 as p1
 import review_bot as rb
@@ -31,8 +32,10 @@ def load_hq():
     return out
 
 
-def notify_roles(roles, title, text, extra=()):
-    """发给若干角色（总部人员表）+ extra 里的 (说明, 手机号)。返回实际收件说明。"""
+def notify_roles(roles, title, text, extra=(), live=None):
+    """发给若干角色（总部人员表）+ extra 里的 (说明, 手机号)。返回实际收件说明。
+    live：这条消息是否发给真人；不传时按模式（只有正式模式发真人；试点模式下汇总类消息发管理员）。"""
+    live = (p1.MODE == 'live') if live is None else bool(live)
     hq = load_hq()
     targets = []                                  # (说明, 手机号)
     for role in roles:
@@ -44,13 +47,14 @@ def notify_roles(roles, title, text, extra=()):
     targets += [t for t in extra if t]
     who = '、'.join(t[0] for t in targets) or '、'.join(roles)
     mobiles = sorted({m for _, m in targets if m})
-    if p1.MODE == 'live' and mobiles:
+    if live and mobiles:
         missing = [t[0] for t in targets if not t[1]]
         if missing:
             text += f"\n\n> ⚠ 名单里没有{'、'.join(missing)}的手机号，没能通知到"
         rb.DT.markdown(title, text, mobiles=mobiles)
         return who
-    head = f'> 测试模式：正式上线后发给 {who}' if p1.MODE != 'live' else f'> ⚠ 名单里没有 {who} 的手机号，先发给你'
+    tag = '试点模式' if p1.MODE == 'pilot' else '测试模式'
+    head = f'> {tag}：正式上线后发给 {who}' if not live else f'> ⚠ 名单里没有 {who} 的手机号，先发给你'
     rb.DT.markdown(title, head + '\n\n' + text)
     return who
 

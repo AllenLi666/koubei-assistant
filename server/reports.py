@@ -154,6 +154,19 @@ def send_store_reports(con, days, label, dry):
         return 0
     if not texts:
         return 0
+    if p1.MODE == 'pilot':                      # 试点门店发店长、厨师长；其余照测试模式发一家示例给管理员
+        n = 0
+        roster = p1.load_roster()
+        for st, text in texts.items():
+            info = p1.roster_get(roster, cur[st].get('name', st), st)
+            if p1.is_pilot(info):
+                mobiles = sorted({m for _, m in hq.store_targets(cur[st].get('name', st), ['店长', '厨师长'], st) if m})
+                if mobiles:
+                    p1.rb.DT.markdown('本店口碑周报', text, mobiles=mobiles)
+                    n += 1
+        p1.rb.DT.markdown('门店周报（试点）', f'> 试点模式：已发给 {n} 家试点门店的店长、厨师长；全部 {len(texts)} 家'
+                                          f'已保存在 {path.name}')
+        return n + 1
     if p1.MODE != 'live':
         sample = max(texts, key=lambda st: cur[st]['n'])
         p1.rb.DT.markdown('门店周报（示例）', f'> 测试模式：正式上线后每家店发给店长、厨师长。这里只发评价最多的一家作示例，'
@@ -454,6 +467,16 @@ def send_perf(con, month, final, dry):
         return 1
     # 初版：每家店长收到自己的扣分明细，可以申诉
     texts = {o['门店']: ledger.store_perf_text(o, details, month, due) for o in out if o['派单'] or o['门店责任差评']}
+    if p1.MODE == 'pilot':                      # 试点：台账只算试点门店的单，直接发给试点门店店长
+        roster, n = p1.load_roster(), 1
+        for o in out:
+            name = o['门店'].split('·')[-1]
+            if o['门店'] in texts and p1.is_pilot(p1.roster_get(roster, name, o['门店键'])):
+                mobiles = [m for _, m in hq.store_targets(name, ['店长'], o['门店键']) if m]
+                if mobiles:
+                    p1.rb.DT.markdown('本店口碑绩效', texts[o['门店']], mobiles=mobiles)
+                    n += 1
+        return n
     if p1.MODE != 'live':
         if texts:
             sample = max(out, key=lambda o: o['派单'])['门店']
