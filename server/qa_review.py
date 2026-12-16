@@ -190,9 +190,9 @@ def rerun_export(con, days, path, label, workers=4):
                        content] + [''] * 10 + ['复跑失败：' + str(r.get('error', '没有结果'))[:80]] + [''] * 4)
             continue
         old_t = _types(c['category'], json.loads(c['categories'] or '[]'))
-        new_t = _types(r['category'], r['categories'])
+        new_t = _types(r['category'], r['categories']) + ('（只需回复，不派整改）' if r.get('reply_only') else '')
         old_acts = json.loads(c['actions'] or '[]')
-        ev = p1.evidence_of(kb, r['kb_refs'], r['categories'])
+        ev = '无需回传' if r.get('reply_only') else p1.evidence_of(kb, r['kb_refs'], r['categories'])
         ch = []
         if old_t != new_t:
             ch.append(f'类型：{old_t} → {new_t}')

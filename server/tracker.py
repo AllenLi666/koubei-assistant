@@ -321,6 +321,8 @@ def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loa
 
     if case['status'] == '已验收':
         return f'#{case["case_id"]} 已经验收通过，不需要再提交。'
+    if case['status'] == p1.REPLY_ONLY:
+        return f'#{case["case_id"]} 只需要在平台回复顾客，不用回传。有疑问可以用“#{case["case_id"]} 标准有误 K编号 原因”反馈。'
 
     # 保存照片
     photos = json.loads(case['reply_photos'] or '[]')

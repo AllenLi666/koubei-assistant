@@ -104,7 +104,7 @@ def recurrence(con, case):
     day = dt.date.fromisoformat(r['review_date'])
     start = (day - dt.timedelta(days=RECUR_DAYS)).isoformat()
     prior = con.execute("""SELECT c.*, r.review_date FROM cases c JOIN reviews r ON r.review_id = c.review_id
-                           WHERE c.case_id < ? AND c.sent_at IS NOT NULL AND r.review_date >= ? AND r.review_date <= ?
+                           WHERE c.case_id < ? AND c.sent_at IS NOT NULL AND c.status != '仅回复' AND r.review_date >= ? AND r.review_date <= ?
                            AND COALESCE(NULLIF(r.store_id, ''), r.store) = ? ORDER BY c.case_id DESC""",
                         (case['case_id'], start, day.isoformat(), store_key(r))).fetchall()
     pk = {c['case_id']: keys_of(review_info(con, c['review_id'])[1]) for c in prior}
@@ -161,7 +161,7 @@ def ledger_rows(con, since=None, until=None):
     ensure(con)
     roster = p1.load_roster()
     now_iso = dt.datetime.now(p1.TZ).isoformat(timespec='minutes')
-    q = "SELECT * FROM cases WHERE sent_at IS NOT NULL"
+    q = "SELECT * FROM cases WHERE sent_at IS NOT NULL AND status != '仅回复'"
     args = []
     if p1.MODE in ('live', 'pilot'):          # 正式上线/试点后，测试期间（及非试点门店）派发的单不进台账和绩效
         q += " AND mode = 'live'"
@@ -174,7 +174,7 @@ def ledger_rows(con, since=None, until=None):
         args.append(until)
     # 复发要看之前的单，所以先把全部已派发的单建好索引（不受 since 限制）
     items, cache = [], {}
-    for c in con.execute('SELECT * FROM cases WHERE sent_at IS NOT NULL' + (" AND mode = 'live'" if p1.MODE in ('live', 'pilot') else '')
+    for c in con.execute("SELECT * FROM cases WHERE sent_at IS NOT NULL AND status != '仅回复'" + (" AND mode = 'live'" if p1.MODE in ('live', 'pilot') else '')
                          + ' ORDER BY case_id').fetchall():
         r, issues = review_info(con, c['review_id'])
         cache[c['case_id']] = (r, issues)

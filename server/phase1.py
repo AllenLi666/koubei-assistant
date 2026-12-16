@@ -90,26 +90,40 @@ CATEGORIES = {
     '上菜与排队': (48, '说明：高峰时段调整措施'),
 }
 NO_ACTION = '无需处理'
+REPLY_ONLY = '仅回复'      # 3.5 星及以下但顾客没指出具体问题（好评/中性描述），或整改只是“记录反馈”：只需回复顾客，不要回传
+RECORD_RX = re.compile(r'记录|汇总|反馈给|提交运营|上报品牌部|报品牌部')
+CHECK_RX = re.compile(r'检查|核对|核查|复核|称重|试味|试吃|复做|抽查|培训|演练|纠正|还原|清洁|维修|查看出餐')
 
 SYSTEM_PROMPT_TPL = """你是连锁餐饮品牌“大树餐厅”的门店运营督导，负责把顾客在大众点评和美团上的中差评，转成店长当天就能执行的整改动作。
 
 规则：
-1. 3.5 星及以下的评价必须处理，绝不能判为“无需处理”。即使只是情绪发泄、没有具体内容，也会拉低门店星级，要归为“情绪发泄或无具体内容”。
+1. 3.5 星及以下的评价不能判为“无需处理”（会拉低门店星级，至少要回复顾客）。但要先看顾客到底有没有指出问题：
+   - 整体是好评，或只是中性描述（“性价比：一般”“排队：有时候需要”“口味：总体还可以”“符合预期”），没有具体的不满 → “需要整改”填 false：类型按顾客提到的方面填，严重程度“低”，整改方法留空 []，只写回复话术。门店只需回复顾客，不派整改、不要回传
+   - 只是情绪发泄、没有具体内容 → 归“情绪发泄或无具体内容”，“需要整改”填 true
+   - 有具体问题 → 按问题处理，“需要整改”填 true
 2. 4 星及以上的评价：如果指出了具体问题（如“炒饭偏咸”“等了很久”），按问题类型处理，严重程度为“低”；如果没有任何负面点，类型填“无需处理”。
 3. 类型只能从下面选一个作为主类型，所有涉及的类型都放进“所有类型”，要列全：评价里同时说了菜不好吃和服务差，就是 ["出品", "服务"]；主类型选最严重或顾客最在意的那个：
    食品安全、疑似恶意或违规、卫生与环境、出品、服务、情绪发泄或无具体内容、价格与团购、设施、上菜与排队、无需处理
    各类边界：
    - 出品：口味（咸、淡、甜、腻、腥）、份量少、肉少、温度不对、食材不新鲜、做法或摆盘问题。“量少”“分量不足”一律归出品，不归价格与团购
-   - 顾客主观觉得“不新鲜”“像预制菜”“食材差”，但没说变质、发臭、异味、发霉、吃后不适等具体迹象的，归出品、严重程度“中”，不归食品安全
-   - 食材本身的问题（蔬菜老、肉质异常、规格不对，多半是来货问题）严重程度至少“中”，整改写核对来货、不符的反馈采购
+   - 顾客主观觉得“不新鲜”“像预制菜”“食材差”，但没说变质、发臭、异味、发霉、吃后不适等具体迹象的，归出品，不归食品安全
+   - 食材本身有具体异常（蔬菜老、肉质异常、规格不对，多半是来货问题），整改写核对来货、不符的反馈采购
+   - 大众点评评价里“口味：/环境：/服务：/性价比：/排队：”这类栏目，后面写的是“一般、还行、可以、中规中矩、符合预期、有时候需要”等中性词的，不算投诉，不据此加类型
+   - 只有顾客明确说贵、不值、价格偏高、性价比低，才加“价格与团购”；“性价比：一般”不算
+   - 饭点要等位、“有时候需要排队”是生意好的正常现象，不算问题；只有顾客对等位管理不满（没人管、叫号乱、不告知等多久、等位时被怠慢）才归“上菜与排队”。等菜在 20 分钟以内的不算上菜慢
+   - 只有顾客说了服务不好（态度、响应慢、不专业、没人理）才加“服务”；“服务：还不错”“其他一般”不算
    - 按整句意思理解，不按关键词归类：如“这么难吃还排队”是说不值得排队，不是排队问题；“玻璃很多”是说装修，不是异物
    - 价格与团购：只用于觉得贵或不值、标价与实收不符、团购券不能用或核销问题、收费不透明
    - 上菜与排队：等位久、上菜慢、上错菜漏菜；服务：态度、响应、专业度
    - 卫生与环境：餐具、桌面、地面、洗手间、异味、虫鼠（菜里吃出虫或异物归食品安全）
    - 设施：座椅、空调、灯光、桌子大小、停车等硬件
 4. 疑似恶意或违规：人身攻击或辱骂员工、自称没来过、内容与本店不符（提到本店没有的菜或服务）、疑似同行或刷评、广告引流。此时“需要申诉”为 true，并写明申诉理由（对应平台规则：不实内容、恶意攻击、与消费无关等）。疑似恶意的评价同样要给出回复话术，语气平和、只陈述事实、不争辩。
-5. 食品安全（异物、吃坏肚子、食材已经变质发臭、肉禽类没熟或带血发粉；顾客提到噎呛或窒息风险、烫伤、过敏、餐具破损划伤，尤其涉及儿童）、员工冲突、人身安全：严重程度“高”，“需上报”为 true；评价里同时有口味等其他问题时，主类型仍填“食品安全”。
-6. 整改方法 2–3 条（4 星及以上最多 2 条），每条不超过 40 个字，写清楚谁做、什么时候、查什么或改什么、怎么证明。角色用：店长、厨师长、前厅主管、服务员。禁止“加强管理”“提高意识”这类空话。
+5. 严重程度：
+   - 低：口味一般、没之前好吃、不够惊艳、性价比低、份量偏小、像预制菜、装修质感一般等主观评价，以及单个菜偏咸偏淡这类轻微问题
+   - 中：有具体的出品缺陷（没熟透、凉了、明显咸到吃不下、食材有具体异常）、服务态度恶劣或和顾客起冲突、上错菜漏菜、等待明显过长、卫生问题
+   - 高：见下一条
+   食品安全（异物、吃坏肚子、食材已经变质发臭、肉禽类没熟或带血发粉；顾客提到噎呛或窒息风险、烫伤、过敏、餐具破损划伤，尤其涉及儿童）、员工冲突、人身安全：严重程度“高”，“需上报”为 true；评价里同时有口味等其他问题时，主类型仍填“食品安全”。
+6. 整改方法 2–3 条（4 星及以上最多 2 条），“所有类型”里的每一类都至少要有一条对应的整改（顾客同时说了菜和服务，就既要有厨房的，也要有前厅的），每条不超过 40 个字，写清楚谁做、什么时候、查什么或改什么、怎么证明。角色用：店长、厨师长、前厅主管、服务员。禁止“加强管理”“提高意识”这类空话。
    - 门店做不了主的事（新增菜品、改份量规格、出小份或儿童版、套餐内容、定价、到店礼和打卡赠品规则），不让门店去改，写成“店长记录这类建议，每周汇总反馈给品牌部和运营”
    - 用词像门店同事交代工作：不用“确保”“一定”“务必”；“重新试做确认”这类说法不要每条都用，换成具体动作（如“下一份出品前再尝一次”）
    - 顾客说的菜名和菜单不一致时（如“龙井大虾”），整改和回复都用附带资料里的菜单正式菜名；对不上菜单的，用“这道虾的菜”这类说法，不照搬顾客的叫法
@@ -127,12 +141,12 @@ SYSTEM_PROMPT_TPL = """你是连锁餐饮品牌“大树餐厅”的门店运营
 10. 只输出一个 JSON 对象，不要输出其他文字。{kb_rules}
 
 JSON 格式：
-{"类型": "...", "所有类型": ["..."], "严重程度": "高/中/低", "问题摘要": "一句话，30 字以内",
+{"类型": "...", "所有类型": ["..."], "严重程度": "高/中/低", "问题摘要": "一句话，30 字以内", "需要整改": true,
  "整改方法": ["...", "..."], "回复话术": "...", "需要申诉": false, "申诉理由": "", "需上报": false}"""
 KB_RULES = """
 11. 用户消息后面附有【大树餐厅企业标准】时：整改方法必须优先按这些标准写，每条末尾用全角方括号注明依据的编号，如“……［K023］”；可以直接引用标准里写明的数字、时限和话术（这时不受第 7 条限制），但不能编造标准里没有的数字；每条不超过 60 个字。附有顾客点名菜品的“出品量化卡”时，整改方法要写出卡上和问题直接相关的数字（如份量问题写每份鸡腿肉几块、汤汁多少克；口味问题写关键调料用量），并注明该卡编号；量化卡只用于卡上那道菜，顾客没点名的菜不要套用。
 12. 企业标准里找不到对应内容的整改方法，可以写通用做法，末尾标“［待补充标准］”。负责人优先用标准里写的岗位。
-13. “品牌部·差评处理办法”是品牌部定的处理方式，整改方法优先按它写并注明编号，只引用和顾客实际提到的问题对得上的那几条（顾客夸“态度好”就不要引用“态度差”）。其中“回复顾客参考”是参考写法：按顾客实际情况改写，【】里换成顾客说的具体内容、回复里不出现【】；不照抄参考里的固定句子，不写顾客没提到的问题；品牌部办法里分情况写的（如异物分“门店加工”和“定制品”），按评价内容选对应的那种，判断不了就写“按实际情况”；顾客说“一点点”“稍微”或整体是好评的，语气相应轻一些，不夸大成严重问题。"""
+13. “品牌部·差评处理办法”是品牌部定的处理方式，整改方法优先按它写并注明编号，只引用和顾客实际提到的问题对得上的那几条（顾客夸“态度好”就不要引用“态度差”）；一条办法里有好几项动作的，只挑和顾客说的对得上的那项（如 D1 里有“态度”和“仪容仪表”，顾客只说态度差，就不写检查仪容仪表）。其中“回复顾客参考”是参考写法：按顾客实际情况改写，【】里换成顾客说的具体内容、回复里不出现【】；不照抄参考里的固定句子，不写顾客没提到的问题；品牌部办法里分情况写的（如异物分“门店加工”和“定制品”），按评价内容选对应的那种，判断不了就写“按实际情况”；顾客说“一点点”“稍微”或整体是好评的，语气相应轻一些，不夸大成严重问题。"""
 SYSTEM_PROMPT = SYSTEM_PROMPT_TPL.replace('{kb_rules}', '')
 
 
@@ -367,9 +381,23 @@ def validate(d, review, allowed=None):
             c2 = kbm.BIG_TO_CAT.get(kbm_types()[code][0], ('',))[0]
             if c2 and c2 not in cats and cat != NO_ACTION:
                 cats.append(c2)
+    # 引用的非品牌部条目（四色卡、运营手册）和这单的类型对不上的，不算依据（如菜品问题引用了“天花板”）
+    if kbm:
+        def cats_of(e):
+            return {kbm.BIG_TO_CAT.get(kbm_types()[c][0], ('',))[0] for c in e['types'] if c in kbm_types()}
+        refs = [k for k in refs if not (kbm.by_id.get(k) and kbm.by_id[k]['types'] and kbm.by_id[k]['source'] != '出品量化卡'
+                                        and not cats_of(kbm.by_id[k]) & set(cats))]
     sev = d.get('严重程度') if d.get('严重程度') in ('高', '中', '低') else '中'
     if cat == '食品安全':
         sev = '高'
+    fix = d.get('需要整改', True)
+    need = not (fix is False or str(fix).strip().lower() in ('false', '否', '0'))
+    if cat in ('食品安全', '疑似恶意或违规', NO_ACTION):
+        need = True
+    if not need:
+        actions, refs, gaps, sev = [], [], 0, '低'
+    elif actions and all(RECORD_RX.search(a) and not CHECK_RX.search(a) for a in actions):
+        need = False                         # 只有“店长记录、汇总反馈”：不用回传
     return {
         'category': cat, 'categories': cats, 'severity': sev,
         'summary': str(d.get('问题摘要') or '')[:60],
@@ -377,7 +405,7 @@ def validate(d, review, allowed=None):
         'appeal': bool(d.get('需要申诉')) or cat == '疑似恶意或违规',
         'appeal_reason': str(d.get('申诉理由') or ''),
         'escalate': bool(d.get('需上报')) or cat == '食品安全',
-        'kb_refs': refs, 'kb_gaps': gaps,
+        'kb_refs': refs, 'kb_gaps': gaps, 'reply_only': not need and cat != NO_ACTION,
     }
 
 
@@ -463,7 +491,8 @@ def build_message(case, review, roster):
     info, who = who_for(review['门店'], roster, cats, review.get('门店ID', ''))
     name = store_label(review)
     sev_tag = {'高': '🔴 高', '中': '🟠 中', '低': '🟢 低'}[case['severity']]
-    lines = [f"### 【差评待处理】{name} · {'、'.join(cats)}"]
+    ro = case.get('reply_only')
+    lines = [f"### 【{'差评待回复' if ro else '差评待处理'}】{name} · {'、'.join(cats)}"]
     if not live_for(info):
         verb = '会 @' if CHANNEL == 'group' else '私聊发给'
         tag = '非试点门店' if MODE == 'pilot' else '测试模式'
@@ -478,6 +507,15 @@ def build_message(case, review, roster):
     meta = f"{review['平台']} · {review['星级']} 星 · {review.get('评价时间', '')} · 严重程度 {sev_tag}"
     if review.get('已回复'):
         meta += ' · 已回复顾客'
+    if ro:                                   # 只需回复：没有具体问题，或只需记录反馈
+        lines += [meta.replace(f' · 严重程度 {sev_tag}', ''), f"> {content}"]
+        if case['actions']:
+            lines += ['**顺手记一下**'] + [f"{i}. {a}" for i, a in enumerate(case['actions'], 1)]
+        lines.append('**无需整改、无需回传**' + ('。' if review.get('已回复') else '，请今天在平台回复顾客。'))
+        if not review.get('已回复') and case['reply']:
+            lines.append(f"**建议回复顾客**：{case['reply']}")
+        lines.append(f"编号 #{case['case_id']}")
+        return f"{name}·{case['category']}", '\n\n'.join(lines), info
     lines += [meta, f"> {content}", f"**问题**：{case['summary']}", '**整改方法**']
     lines += [f"{i}. {a}" for i, a in enumerate(case['actions'], 1)]
     kb = get_kb()
@@ -722,7 +760,8 @@ def case_from_db(c):
     return {'case_id': c['case_id'], 'category': c['category'], 'categories': cats, 'severity': c['severity'] or '中',
             'summary': c['summary'] or '', 'actions': json.loads(c['actions'] or '[]'), 'reply': c['reply_text'] or '',
             'appeal': bool(c['appeal']), 'appeal_reason': c['appeal_reason'] or '', 'escalate': bool(c['escalate']),
-            'evidence': c['evidence'] or '', 'kb_refs': [k for k in (c['kb_refs'] or '').split(',') if k]}
+            'evidence': c['evidence'] or '', 'kb_refs': [k for k in (c['kb_refs'] or '').split(',') if k],
+            'reply_only': c['status'] == REPLY_ONLY}
 
 
 def send_one(con, case_id, roster, stats):
@@ -732,13 +771,20 @@ def send_one(con, case_id, roster, stats):
     case = case_from_db(c)
     send_at = dt.datetime.now(TZ)
     case['deadline_dt'] = deadline_for(case['categories'], send_at)
+    if case['reply_only'] and r.get('已回复'):          # 只需回复，而门店已经回复过：不用再发
+        con.execute("UPDATE cases SET sent_at=?, sent_to='已回复，未发送' WHERE case_id=?",
+                    (send_at.isoformat(timespec='seconds'), case_id))
+        con.commit()
+        log(f'  · #{case_id} {store_label(r)} 只需回复，门店已回复过，不发送')
+        return True
     recur = (1, None, None)
-    try:                                     # 复发：同店同问题 30 天内再次出现
-        import ledger
-        recur = ledger.recurrence(con, c)
-        case['recur_line'] = ledger.recur_line(*recur)
-    except Exception as e:
-        log(f'  复发检查失败：{e}')
+    if not case['reply_only']:               # 复发：同店同问题 30 天内再次出现（只需回复的不算）
+        try:
+            import ledger
+            recur = ledger.recurrence(con, c)
+            case['recur_line'] = ledger.recur_line(*recur)
+        except Exception as e:
+            log(f'  复发检查失败：{e}')
     title, text, info = build_message(case, r, roster)
     try:
         to = send_case(title, text, info, [case['category']] + case['categories'])
@@ -814,7 +860,7 @@ def food_safety_notice(con, case_id, codes):
 
 def send_queued(con, roster, stats, limit):
     since = (dt.datetime.now(TZ) - dt.timedelta(days=QUEUE_DAYS)).isoformat(timespec='seconds')
-    rows = con.execute("SELECT case_id FROM cases WHERE sent_at IS NULL AND status='待处理' AND created_at >= ? "
+    rows = con.execute("SELECT case_id FROM cases WHERE sent_at IS NULL AND status IN ('待处理', '仅回复') AND created_at >= ? "
                        "ORDER BY star, case_id", (since,)).fetchall()
     log(f'待发送的差评：{len(rows)} 条')
     for row in rows[:limit]:
@@ -963,7 +1009,8 @@ def main():
             ddl = deadline_for(res['categories'], now)
             info, who = who_for(r['门店'], roster, [res['category']] + res['categories'], r.get('门店ID', ''))
             kb_now = get_kb()
-            case = {**res, 'deadline_dt': ddl, 'evidence': evidence_of(kb_now, res['kb_refs'], res['categories'])}
+            case = {**res, 'deadline_dt': ddl, 'evidence': ('无需回传' if res['reply_only']
+                                                             else evidence_of(kb_now, res['kb_refs'], res['categories']))}
 
             if opt.dry_run:
                 case['case_id'] = '预览'
@@ -975,7 +1022,7 @@ def main():
                       json.dumps(res['categories'], ensure_ascii=False), res['severity'], res['summary'],
                       json.dumps(res['actions'], ensure_ascii=False), case['evidence'], res['reply'],
                       int(res['appeal']), res['appeal_reason'], int(res['escalate']),
-                      ddl.isoformat(timespec='minutes'), '待处理', (info or {}).get('manager', ''), 'live' if live_for(info) else 'test',
+                      ddl.isoformat(timespec='minutes'), REPLY_ONLY if res['reply_only'] else '待处理', (info or {}).get('manager', ''), 'live' if live_for(info) else 'test',
                       '待申诉' if res['appeal'] else '', AI_MODEL, raw)
             if old:
                 con.execute("""UPDATE cases SET store=?, platform=?, star=?, review_time=?, content=?, category=?,

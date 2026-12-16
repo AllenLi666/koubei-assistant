@@ -120,6 +120,16 @@ def main():
           and [x[0] for x in phase1.recipients(info, '出品')] == ['厨师长'], '出品加服务的单，店长和厨师长都发')
     v = phase1.validate({'类型': '出品', '整改方法': ['厨师长复核［K001］', '店长巡查［K999］']}, {'星级': 2}, {'K001'})
     check(v['kb_refs'] == ['K001'], '不认 AI 编造的、没给过的编号')
+    v = phase1.validate({'类型': '出品', '所有类型': ['出品'], '需要整改': False, '严重程度': '中',
+                         '整改方法': ['厨师长复核'], '回复话术': '谢谢喜欢'}, {'星级': 3.5})
+    check(v['reply_only'] and v['actions'] == [] and v['severity'] == '低', '3.5 星好评：只需回复，不派整改')
+    v = phase1.validate({'类型': '价格与团购', '整改方法': ['店长记录顾客提到的不值原因，提交运营评估']}, {'星级': 3})
+    check(v['reply_only'], '整改只有“记录、汇总反馈”：不用回传')
+    v = phase1.validate({'类型': '价格与团购', '整改方法': ['店长记录不值原因，提交运营评估', '厨师长按标准卡称重复核份量']},
+                        {'星级': 3})
+    check(not v['reply_only'], '有现场核查动作的照常派整改')
+    v = phase1.validate({'类型': '食品安全', '需要整改': False, '整改方法': ['厨师长封存食材']}, {'星级': 1})
+    check(not v['reply_only'] and v['actions'], '食品安全不能只回复')
     check({'B8', 'B6', 'D1'} <= set(kb.detect_types('嚼不烂，距离正宗版还差点意思，服务很差')), '识别“嚼不烂”“差点意思”“服务很差”')
     K4 = kb.KB([], [{'name': '乳鸽', 'aliases': ['乳鸽']}, {'name': '叉烧', 'aliases': ['叉烧']}])
     K4.entries = [{'id': 'K1', 'dishes': {'乳鸽'}, 'title': ''}, {'id': 'K2', 'dishes': {'叉烧'}, 'title': ''}]
