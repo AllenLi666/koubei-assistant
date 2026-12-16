@@ -535,8 +535,11 @@ def build_message(case, review, roster):
         lines.append('**已同时上报区域经理、区域总**')
     if case.get('recur_line'):
         lines.append(case['recur_line'])
-    if CHANNEL != 'group':
+    if CHANNEL != 'group' and card_on():
+        lines.append('处理完点下方「处理完了」；做不到点「执行有困难」；引用的标准不对点「标准有误」')
+    elif CHANNEL != 'group':
         lines.append(f"**处理完后，直接在这里回复**：#{case['case_id']} 原因：…… 做法：……，再发照片作证据")
+        lines.append(f"**执行有困难**：回复 #{case['case_id']} 反馈 + 原因，品牌部或运营部会回复你")
     lines.append(f"编号 #{case['case_id']}")
     return f"{name}·{case['category']}", '\n\n'.join(lines), info
 
@@ -564,9 +567,32 @@ def group_send(title, text, at_mobiles=None):
         raise RuntimeError(f'群消息发送失败：{res}')
 
 
-def send_case(title, text, info, category=''):
+def card_on():
+    try:
+        import cards
+        return cards.enabled()
+    except Exception:
+        return False
+
+
+def send_card(case_id, title, text, mobiles, status):
+    """派单用钉钉互动卡片发（私聊每人一张）。失败返回 False，由调用方改发普通消息。"""
+    import cards
+    try:
+        uids = [rb.DT.userid(m) for m in mobiles]
+        con = db_connect()
+        cards.deliver(con, case_id, title, text, status, uids=uids)
+        con.close()
+        return True
+    except Exception as e:
+        log(f'  卡片发送失败，改发普通消息：{e}')
+        return False
+
+
+def send_case(title, text, info, category='', case_id=None, status=''):
     mobiles = [m for _, _, m in recipients(info, category) if m]
     live = live_for(info)
+    use_card = CHANNEL != 'group' and case_id and card_on()
     if CHANNEL == 'group':
         at = []
         if live:
@@ -575,10 +601,12 @@ def send_case(title, text, info, category=''):
         return 'group' + (f":{','.join(at)}" if at else '')
     if live:
         if mobiles:
-            rb.DT.send('sampleMarkdown', {'title': title, 'text': text}, mobiles=mobiles)
+            if not (use_card and send_card(case_id, title, text, mobiles, status)):
+                rb.DT.send('sampleMarkdown', {'title': title, 'text': text}, mobiles=mobiles)
             return ','.join(mobiles)
         # 名单里没有这家店：转给管理员，避免差评没人处理
-    rb.DT.markdown(title, text)
+    if not (use_card and send_card(case_id, title, text, list(rb.DT.mobiles), status)):
+        rb.DT.markdown(title, text)
     return ','.join(rb.DT.mobiles)
 
 
@@ -787,7 +815,9 @@ def send_one(con, case_id, roster, stats):
             log(f'  复发检查失败：{e}')
     title, text, info = build_message(case, r, roster)
     try:
-        to = send_case(title, text, info, [case['category']] + case['categories'])
+        to = send_case(title, text, info, [case['category']] + case['categories'],
+                       case_id=None if case['reply_only'] else case_id,
+                       status=f"⏳ 待处理 · 截止 {fmt_dt(case['deadline_dt'])}")
         con.execute('UPDATE cases SET sent_at=?, sent_to=?, deadline=?, recur_n=?, recur_prev=?, recur_key=?, mode=? '
                     'WHERE case_id=?',
                     (send_at.isoformat(timespec='seconds'), to, case['deadline_dt'].isoformat(timespec='minutes'),

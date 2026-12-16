@@ -7,6 +7,7 @@
   知识库待补清单 品牌总、运营总     默认周一发   上周差评里知识库还没有处理办法的地方（见 kb_gaps.py），下周一前交回
   门店问题台账 品牌部、品牌总、运营总 默认周一发 从上线起每单的问题、回传、验收、复发（Excel，见 ledger.py）
   门店绩效     品牌部、品牌总、运营总；每家店长收自己的   每月 1 日发初版，4 日定版（--final）
+  门店反馈清单 品牌部、品牌总、运营总 默认周一发   上周门店提的执行困难反馈、谁还没回复（Excel，见 feedback.py）
 
 用法：
   ./report.sh 门店周报
@@ -402,6 +403,26 @@ def send_qa(con, days, label, dry):
     return 1
 
 
+# ---------------- 门店反馈清单 ----------------
+def send_feedback(con, days, label, dry):
+    import feedback as fb
+    rows, pending = fb.week_rows(con, days[0], days[-1]), fb.pending_rows(con)
+    REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    path = REPORT_DIR / f"门店反馈清单_{label.replace('/', '-').replace('–', '_')}.xlsx"
+    text = fb.summary(rows, pending, label, path.name)
+    if not text:
+        p1.log('上周没有门店反馈，也没有待回复的，不发送')
+        return 0
+    fb.write_xlsx(rows, pending, path, label)
+    save('门店反馈清单', label, text)
+    if dry:
+        print(text + f'\n\n表格：{path}')
+        return 0
+    hq.notify_roles(LEDGER_ROLES, '门店反馈清单', text)
+    hq.send_file_roles(LEDGER_ROLES, path)
+    return 1
+
+
 # ---------------- 门店问题台账、门店绩效 ----------------
 LEDGER_ROLES = ['品牌部', '品牌总', '运营总']
 
@@ -497,7 +518,7 @@ def send_perf(con, month, final, dry):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('kind', choices=['门店周报', '运营总周报', '创始人周报', '知识库待补清单', '门店问题台账', '门店绩效',
-                                     '派发质检', '全部'])
+                                     '派发质检', '门店反馈清单', '全部'])
     ap.add_argument('--month', help='门店绩效的月份，如 2026-11；默认上个月')
     ap.add_argument('--final', action='store_true', help='门店绩效定版：锁定后不再接受申诉')
     ap.add_argument('--week', help='那一周的周一，如 2026-11-09；默认上一周')
@@ -533,7 +554,8 @@ def main():
     kinds = ['运营总周报', '创始人周报', '门店周报'] if o.kind == '全部' else [o.kind]
     for k in kinds:
         f = {'门店周报': send_store_reports, '运营总周报': send_ops_report, '创始人周报': send_founder_report,
-             '知识库待补清单': send_kb_gaps, '门店问题台账': send_ledger, '派发质检': send_qa}[k]
+             '知识库待补清单': send_kb_gaps, '门店问题台账': send_ledger, '派发质检': send_qa,
+             '门店反馈清单': send_feedback}[k]
         n = f(con, days, label, o.dry)
         p1.log(f'{k}（{label}）：发出 {n} 条，已保存到 {REPORT_DIR}')
 

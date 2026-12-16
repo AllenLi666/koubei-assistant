@@ -65,6 +65,15 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, b'\x89PNG\r\n\x1a\n' + b'0' * 2000, 'image/png')
         if u.path == '/state': return self.send(200, json.dumps(STATE, ensure_ascii=False), 'application/json')
         self.send(404, 'nf')
+    def do_PUT(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(n).decode()
+        if urllib.parse.urlparse(self.path).path == '/v1.0/card/instances':
+            assert self.headers.get('x-acs-dingtalk-access-token') == 'TOK123'
+            STATE.setdefault('card_updates', []).append(json.loads(body))
+            return self.send(200, json.dumps({'success': True}), 'application/json')
+        self.send(404, 'nf')
+
     def do_POST(self):
         u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
         raw = self.rfile.read(int(self.headers.get('Content-Length', 0))); self.rfile_body = raw
@@ -149,6 +158,14 @@ class H(BaseHTTPRequestHandler):
                                                        'title': p.get('title'), 'text': p.get('text'), 'photo': p.get('photoURL')})
             open(LOG, 'a').write(json.dumps({'group_app': b}, ensure_ascii=False) + '\n')
             return self.send(200, json.dumps({'processQueryKey': 'pqk-g'}), 'application/json')
+        if u.path == '/v1.0/card/instances/createAndDeliver':
+            assert self.headers.get('x-acs-dingtalk-access-token') == 'TOK123'
+            b = json.loads(body)
+            if b['cardTemplateId'] == 'bad.schema':
+                return self.send(400, json.dumps({'code': 'param.error', 'message': '模板不存在'}), 'application/json')
+            STATE.setdefault('cards', []).append(b)
+            return self.send(200, json.dumps({'success': True, 'result': {'outTrackId': b['outTrackId'],
+                             'deliverResults': [{'spaceId': b['openSpaceId'], 'success': True}]}}), 'application/json')
         if u.path == '/v1.0/robot/messageFiles/download':
             b = json.loads(body)
             return self.send(200, json.dumps({'downloadUrl': f'http://127.0.0.1:{PORT}/files/{b["downloadCode"]}.png'}), 'application/json')

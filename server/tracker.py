@@ -21,6 +21,11 @@
   ./track.sh 模拟逾期 379 25       把 #379 的截止时间改到 25 小时前，再检查一次（测试升级用）
   ./track.sh 待验收                列出已提交、待品牌部验收的
   ./track.sh 从现在开始追踪        之前派发的差评（比如测试发的）不再提醒，正式上线前执行一次
+  ./track.sh 模拟点击 379 hard     不经过钉钉，模拟店长点卡片按钮（done/hard/wrong）
+  ./track.sh 测试卡片 379          把 #379 用卡片发给管理员（试按钮用，不改这一单的状态）
+
+门店执行反馈（店长“#379 反馈 原因”，品牌部/运营总“#379 延期 3天”“#379 改为 ……”“#379 回复 ……”）见 feedback.py；
+钉钉互动卡片见 cards.py。
 """
 
 import datetime as dt
@@ -34,6 +39,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import review_bot as rb  # noqa: E402
 import phase1 as p1      # noqa: E402
+import feedback as fb    # noqa: E402
+import cards             # noqa: E402
 
 ENV, log, TZ, DT = rb.ENV, rb.log, rb.TZ, rb.DT
 PHOTO_DIR = p1.DATA_DIR / 'photos'
@@ -181,11 +188,15 @@ HELP_MANAGER = ('**怎么回复差评处理情况**\n\n'
                 '2. 照片：先发文字，再直接发照片，会自动归到刚才那条\n\n'
                 '3. 发“待办”查看你还没处理的差评\n\n'
                 '4. 对绩效扣分有异议：#编号 绩效申诉 原因，例如“#379 绩效申诉 这位顾客去的是隔壁店”\n\n'
-                '5. 引用的标准不对或做不到：#编号 标准有误 K编号 原因，例如“#379 标准有误 K176 门店没有这个工具”')
+                '5. 引用的标准不对：#编号 标准有误 K编号 原因，例如“#379 标准有误 K176 克数和量化卡对不上”\n\n'
+                '6. 执行有困难（来货、缺工具人手、方法不对等）：#编号 反馈 原因，例如“#379 反馈 这批牛腩本身就柴”。'
+                '品牌部或运营部会回复你；截止时间不变，能做的部分请先做')
 HELP_REVIEWER = ('**监督群可用的指令**（先 @大树口碑助手）\n\n'
                  '- #379 通过\n\n- #379 退回 原因\n\n- #379：查看详情\n\n- 待验收：列出已提交、待验收的\n\n'
                  '- #379 剔除 原因：这一单不计入门店绩效（处理门店申诉）\n\n- #379 不剔除 原因：驳回门店申诉\n\n'
                  '- #379 标准有误 K176 原因：这一单引用的知识库条目不对，下周一进知识库待补清单\n\n'
+                 '- 回复门店反馈：#379 延期 3天 ／ #379 改为 新的要求 ／ #379 回复 说明 ／ F12 回复 说明\n\n'
+                 '- 待回复反馈：列出门店提的、还没人回复的反馈\n\n'
                  '- 绑定监督群：把当前群设为监督群（只需一次）')
 
 
@@ -242,6 +253,172 @@ def can_handle(con, mobile, c):
     return bool(mobile) and mobile in (c['sent_to'] or '').split(',')
 
 
+def card_status(con, case):
+    """卡片上的处理进度。"""
+    st = case['status']
+    if st == '已验收':
+        line = '✅ 验收通过' + (f"：{case['review_note']}" if case['review_note'] else '')
+    elif st == '已提交':
+        line = '📤 已提交，等待品牌部验收'
+    elif st == '已退回':
+        line = f"↩️ 被退回：{case['review_note'] or ''}" + (f" · 新截止 {p1.fmt_dt(parse_dt(case['deadline']))}" if case['deadline'] else '')
+    elif st == p1.REPLY_ONLY:
+        line = '💬 只需回复顾客，无需回传'
+    else:
+        line = '⏳ 待处理' + (f" · 截止 {p1.fmt_dt(parse_dt(case['deadline']))}" if case['deadline'] else '')
+    f = fb.latest_for_case(con, case['case_id'])
+    if f:
+        who = fb.OWNER_TEXT.get(f['owner'], f['owner'])
+        line += (f"\n\n🙋 已反馈 F{f['id']}（{f['kind']}），等{who}回复" if f['status'] == '待回复'
+                 else f"\n\n💬 {f['replier'] or who}回复 F{f['id']}：{f['decision'] or ''} {f['reply'] or ''}".rstrip())
+    return line
+
+
+def refresh_card(con, case_id):
+    if not cards.enabled():
+        return
+    c = con.execute('SELECT * FROM cases WHERE case_id=?', (case_id,)).fetchone()
+    if c:
+        cards.update(con, case_id, card_status(con, c), closed=c['status'] in ('已验收', p1.REPLY_ONLY))
+
+
+def store_feedback(con, case, content, nick, mobile):
+    """店长提反馈：记下、分类、转负责人。返回回复店长的话。"""
+    store = store_label(con, case) if case else (roster_by_mobile(mobile) or '')
+    fid, kind, owner = fb.add(con, case, store, content, f'{nick}({mobile[-4:] if mobile else "?"})', mobile, ts())
+    who = fb.OWNER_TEXT.get(owner, owner)
+    head = (f'### 门店反馈 F{fid}：{kind}（{who}回复）\n\n' + (case_brief(con, case) + '\n\n' if case else f'{store}\n\n')
+            + f'**店长反馈**（{nick}）：{content}\n\n')
+    how = (f'> 回复：@大树口碑助手 #{case["case_id"]} 延期 3天 ／ #{case["case_id"]} 改为 新的要求 ／ '
+           f'#{case["case_id"]} 回复 说明' if case else f'> 回复：@大树口碑助手 F{fid} 回复 说明')
+    to_supervision(f'门店反馈 F{fid}', head + how)
+    if owner == '运营总':
+        import hq
+        info = roster_info(case) if case else {}
+        hq.notify_roles(['运营总'], f'门店反馈 F{fid}', head + how.replace('> 回复：@大树口碑助手 ', '> 直接回复我：')
+                        + '（在监督群里回复也可以）', live=p1.live_for(info) if info else None)
+    if case:
+        event(con, case['case_id'], '门店反馈', f'{nick}({mobile[-4:] if mobile else "?"})', f'F{fid} {kind}：{content}')
+        refresh_card(con, case['case_id'])
+    return (f'已收到反馈 F{fid}（{kind}），已转{who}，回复后会通知你。'
+            + (f'#{case["case_id"]} 的截止时间不变，能做的部分请先做。' if case and case['status'] in OPEN else ''))
+
+
+def roster_by_mobile(mobile):
+    for v in p1.load_roster().values():
+        if mobile and mobile in (v.get('manager_mobile'), v.get('chef_mobile')):
+            return f"{v.get('city', '')}·{v['store']}".lstrip('·')
+    return ''
+
+
+def decide(con, text, nick):
+    """品牌部、运营总回复反馈：#379 延期 3天 ／ #379 改为 …… ／ #379 回复 …… ／ F12 回复 ……。
+    不是这类指令返回 None。"""
+    m = fb.RX_DECIDE.match(text)
+    mf = None if m else fb.RX_FB_REPLY.match(text)
+    if not m and not mf:
+        return None
+    if mf:
+        fb.ensure(con)
+        f = con.execute('SELECT * FROM store_feedback WHERE id=?', (int(mf.group(1)),)).fetchone()
+        if not f:
+            return f'没有找到反馈 F{mf.group(1)}'
+        if f['case_id']:
+            text = f"#{f['case_id']} 回复 {mf.group(2)}"
+            m = fb.RX_DECIDE.match(text)
+        else:
+            note = mf.group(2).strip()
+            fb.close(con, [f['id']], '回复', note, nick, ts())
+            if f['mobile']:
+                notify_person('店长', f['mobile'], f'反馈 F{f["id"]} 已回复',
+                              f'### 你的反馈 F{f["id"]} 已回复\n\n**你的反馈**：{f["content"]}\n\n**{nick}回复**：{note}',
+                              f'{f["store"]}店长')
+            return f'已回复 F{f["id"]}，已通知店长。'
+    case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(m.group(1)),)).fetchone()
+    if not case:
+        return f'没有找到 #{m.group(1)}'
+    verb, note = m.group(2), (m.group(3) or '').strip()
+    cid, info, label = case['case_id'], roster_info(case), store_label(con, case)
+    open_fb = fb.open_for_case(con, cid)
+    if verb == '延期':
+        td = fb.parse_delay(note)
+        if not td:
+            return f'请写清延期多久，例如“#{cid} 延期 3天”或“#{cid} 延期 12小时”（最多 30 天）'
+        if case['status'] not in OPEN:
+            return f'#{cid} 当前是“{case["status"]}”，不需要延期'
+        ddl = max(parse_dt(case['deadline']) if case['deadline'] else now(), now()) + td
+        con.execute('UPDATE cases SET deadline=?, reminded=0, escalation_level=0 WHERE case_id=?',
+                    (ddl.isoformat(timespec='minutes'), cid))
+        decision, msg = '延期', f'截止时间延到 {p1.fmt_dt(ddl)}'
+        reason = note[re.match(r'\s*\d+(?:\.\d+)?\s*(?:天|日|小时|h|H)半?', note).end():].strip(' ，,：:')
+        reply_txt = msg + (f'。{reason}' if reason else '')
+    elif verb in ('改为', '改成'):
+        if not note:
+            return f'请写上新的要求，例如“#{cid} 改为 先用量勺控制份量，回传出餐照片”'
+        if case['status'] == '已验收':
+            return f'#{cid} 已验收，不能再改要求'
+        ddl = max(parse_dt(case['deadline']) if case['deadline'] else now(), now() + dt.timedelta(hours=24))
+        acts = json.loads(case['actions'] or '[]')
+        con.execute("UPDATE cases SET actions=?, deadline=?, reminded=0, escalation_level=0, "
+                    "status=CASE WHEN status='已提交' THEN '待处理' ELSE status END WHERE case_id=?",
+                    (json.dumps([f'（已调整）{note}'], ensure_ascii=False), ddl.isoformat(timespec='minutes'), cid))
+        event(con, cid, '原要求', nick, '；'.join(acts))
+        decision, msg = '改要求', f'整改要求改为：{note}；截止 {p1.fmt_dt(ddl)}'
+        reply_txt = msg
+    else:
+        if not note:
+            return f'请写上回复内容，例如“#{cid} 回复 这批货已经反馈采购，请先按标准挑选”'
+        decision, msg, reply_txt = '回复', note, note
+    con.commit()
+    fb.close(con, [f['id'] for f in open_fb], decision, reply_txt, nick, ts())
+    event(con, cid, f'反馈处理：{decision}', nick, reply_txt)
+    fb_line = ''.join(f"\n\n**你的反馈** F{f['id']}：{f['content']}" for f in open_fb)
+    for mob in {f['mobile'] for f in open_fb if f['mobile'] and f['mobile'] != info.get('manager_mobile')}:
+        notify_person('厨师长', mob, f'#{cid} {decision}', f'### #{cid} 你的反馈已回复\n\n{label} · {case["category"]}'
+                      + fb_line + f'\n\n**{nick}**：{msg}', f'{label}反馈人', info)
+    notify_person('店长', info.get('manager_mobile'), f'#{cid} {decision}',
+                  f'### #{cid} {nick}已回复' + (f'：{decision}' if decision != '回复' else '') + f'\n\n{label} · {case["category"]}'
+                  + fb_line + f'\n\n**{"回复" if decision == "回复" else "决定"}**：{reply_txt}'
+                  + ('' if decision == '回复' else f'\n\n处理完后回复：#{cid} + 执行情况，可附照片'),
+                  f'{label}店长 {info.get("manager", "")}', info)
+    p1.export_ledger(con)
+    refresh_card(con, cid)
+    return f'#{cid} 已{decision if decision != "回复" else "回复"}，已通知店长。' + (f'（{msg}）' if decision != '回复' else '')
+
+
+def is_decider(mobile):
+    if mobile in admins() or mobile in reviewers():
+        return True
+    try:
+        import hq
+        h = hq.load_hq()
+        return any(mobile == m for r in ('运营总', '品牌总', '品牌部') for _, m in h.get(r, []))
+    except Exception:
+        return False
+
+
+def handle_card_action(uid, out_track_id, action):
+    """店长点了卡片上的按钮：私聊提示他发一句话；接下来 30 分钟内发的话归到这一单。返回发给店长的提示。"""
+    con = con_()
+    cid = cards.case_of(con, out_track_id)
+    case = con.execute('SELECT * FROM cases WHERE case_id=?', (cid,)).fetchone() if cid else None
+    if not case or not action:
+        return None
+    if case['status'] == '已验收' and action == 'done':
+        return f'#{cid} 已经验收通过，不需要再提交。'
+    kv_set(con, f'pending:{uid}', json.dumps({'case_id': cid, 'mode': action, 't': time.time()}))
+    if action == 'done':
+        kv_set(con, f'ctx:{uid}', f'{cid}|{time.time()}')
+        ev = case['evidence'] or '整改照片'
+        return f'#{cid}：请直接发一句执行情况（原因和做法），再发照片。需回传：{ev}'
+    if action == 'hard':
+        return (f'#{cid}：遇到什么困难？直接发一句话，例如“这批牛腩本身就柴”“店里没有电子秤”。'
+                '会转给品牌部或运营部回复你；截止时间不变，能做的部分请先做。')
+    refs = case['kb_refs'] or ''
+    return (f'#{cid}：哪条标准不对、为什么？直接发一句话，例如“{(refs.split(",")[0] if refs else "K176")} 克数和量化卡对不上”。'
+            + (f'这一单引用了 {refs.replace(",", "、")}。' if refs else ''))
+
+
 def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loader=None, n_images=0):
     """处理一条收到的消息，返回要回复给发送者的 markdown 文字（None 表示不回复）。
     conv_type: '1' 私聊，'2' 群聊；image_loader(i) 返回第 i 张图片的字节。"""
@@ -258,6 +435,20 @@ def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loa
         return '目前只支持文字和图片，请用文字回复执行情况，例如“#379 已处理……”'
     if text in ('帮助', '?', '？', 'help'):
         return HELP_MANAGER
+    if text.startswith('待回复反馈') and is_decider(mobile):
+        return pending_feedback_text(con)
+    if is_decider(mobile):
+        r = decide(con, text, sender_nick)
+        if r:
+            return r
+    # 点过卡片按钮：接下来发的一句话归到那一单
+    pend = kv_get(con, f'pending:{sender_uid}')
+    if pend and text and not re.search(r'#\s*\d+', text):
+        pd = json.loads(pend)
+        if time.time() - pd['t'] < cards.PENDING_MIN * 60:
+            text = f"#{pd['case_id']} " + {'hard': '反馈 ', 'wrong': '标准有误 '}.get(pd['mode'], '') + text
+        con.execute('DELETE FROM kv WHERE key=?', (f'pending:{sender_uid}',))
+        con.commit()
     if text in ('待办', '我的待办'):
         rows = open_cases_for(con, mobile)
         if not rows:
@@ -283,14 +474,25 @@ def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loa
                 case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(cid),)).fetchone()
         if case is None:
             rows = open_cases_for(con, mobile)
+            gen = fb.RX_FEEDBACK.match(text)
             if len(rows) == 1:
                 case = rows[0]
+            elif gen and gen.group(1).strip():               # 不针对某一单的反馈
+                return store_feedback(con, None, gen.group(1).strip(' ，,：:'), sender_nick, mobile)
             elif not rows:
                 return '没有需要你回复的差评。发“帮助”查看用法'
             else:
                 return ('请在开头写上编号，例如“#' + str(rows[0]['case_id']) + ' 已处理……”。你的待办：\n\n'
                         + '\n\n'.join(f"- #{r['case_id']} {store_label(con, r)} · {r['category']}" for r in rows[:10]))
         body = text
+
+    # 执行反馈：#379 反馈 原因
+    mfb = fb.RX_FEEDBACK.match(body)
+    if mfb:
+        reason = mfb.group(1).strip(' ，,：:')
+        if not reason:
+            return f'请写上遇到的困难，例如“#{case["case_id"]} 反馈 这批牛腩本身就柴”'
+        return store_feedback(con, case, reason, sender_nick, mobile)
 
     # 标准有误：#379 标准有误 K176 原因
     mk = KB_FEEDBACK_RX.match(body) if m else None
@@ -351,6 +553,8 @@ def handle_message(sender_uid, sender_nick, conv_type, conv_id, texts, image_loa
           body + (f'［照片 {len(new_pngs)} 张］' if new_pngs else ''))
     kv_set(con, f'ctx:{sender_uid}', f'{case["case_id"]}|{time.time()}')
     p1.export_ledger(con)
+    if first_submit:
+        refresh_card(con, case['case_id'])
 
     # 转监督群：先攒着，店长停止发送 FORWARD_WAIT 秒后合并成一条再转（文字 + 全部照片）
     late = now() > parse_dt(case['deadline'])
@@ -431,6 +635,11 @@ def handle_group(con, mobile, nick, conv_id, text):
         return f'**待验收 {len(rows)} 条**\n\n' + '\n\n'.join(
             f"- #{r['case_id']} {store_label(con, r)} · {r['category']} · 提交 {r['submitted_at'][5:16].replace('T', ' ')}"
             for r in rows[:20])
+    if text.startswith('待回复反馈'):
+        return pending_feedback_text(con)
+    r = decide(con, text, nick)
+    if r:
+        return r
     mf = re.match(r'#\s*(\d+)\s*(?:标准有误|标准不对|依据有误|依据不对)\s*(.*)$', text, re.S)
     if mf:
         case = con.execute('SELECT * FROM cases WHERE case_id=?', (int(mf.group(1)),)).fetchone()
@@ -458,6 +667,7 @@ def handle_group(con, mobile, nick, conv_id, text):
                     (nick, ts(), note, case['case_id']))
         con.commit()
         event(con, case['case_id'], '验收通过', nick, note)
+        refresh_card(con, case['case_id'])
         notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 验收通过',
                       f'### #{case["case_id"]} 验收通过 ✅\n\n{label} · {case["category"]}'
                       + (f'\n\n品牌部意见：{note}' if note else ''), f'{label}店长 {info.get("manager", "")}', info)
@@ -473,6 +683,7 @@ def handle_group(con, mobile, nick, conv_id, text):
                 (n, ddl.isoformat(timespec='minutes'), nick, ts(), note, case['case_id']))
     con.commit()
     event(con, case['case_id'], '退回', nick, note)
+    refresh_card(con, case['case_id'])
     notify_person('店长', info.get('manager_mobile'), f'#{case["case_id"]} 被退回',
                   f'### #{case["case_id"]} 被退回，请重新整改 ↩️\n\n{label} · {case["category"]}\n\n'
                   f'**退回原因**：{note}\n\n**新的截止时间**：{p1.fmt_dt(ddl)}\n\n'
@@ -485,6 +696,15 @@ def handle_group(con, mobile, nick, conv_id, text):
         extra = f'这是第 {n} 次退回，已通知区域总。'
     p1.export_ledger(con)
     return f'#{case["case_id"]} 已退回，已通知店长，新的截止时间 {p1.fmt_dt(ddl)}。{extra}'
+
+
+def pending_feedback_text(con):
+    rows = fb.pending_rows(con)
+    if not rows:
+        return '目前没有待回复的门店反馈。'
+    return f'**待回复的门店反馈 {len(rows)} 条**\n\n' + '\n\n'.join(
+        f"- F{r['id']}" + (f" #{r['case_id']}" if r['case_id'] else '') + f" {r['store'] or ''} · {r['kind']}"
+        f"（{fb.OWNER_TEXT.get(r['owner'], r['owner'])}）：{(r['content'] or '')[:40]}" for r in rows[:20])
 
 
 def handle_exclude(con, case, action, note, nick):
@@ -557,6 +777,9 @@ def tick(force=False):
         mgr = f'{label}店长 {info.get("manager", "")}'.strip()
         lvl = c['escalation_level'] or 0
         line = f"#{c['case_id']} {label} · {c['category']} · {(c['summary'] or '')[:30]}"
+        ofb = fb.open_for_case(con, c['case_id'])
+        if ofb:                                         # 店长提过困难、还没人回复：升级时一并说明
+            line += f"（店长已反馈 F{ofb[-1]['id']} {ofb[-1]['kind']}，待{fb.OWNER_TEXT.get(ofb[-1]['owner'], '')}回复）"
         if hours < 0:
             if -hours <= REMIND_BEFORE_H and not c['reminded']:
                 add('店长', info.get('manager_mobile'), mgr, 'remind', f'{line}（{p1.fmt_dt(ddl)} 截止）')
@@ -602,6 +825,24 @@ def tick(force=False):
         to_supervision('超期未办', f'### ⚠ 逾期超过 {ESC_H[2]:g} 小时仍未处理（{len(over_72)} 条）\n\n' + '\n\n'.join(
             f'- #{c["case_id"]} {store_label(con, c)} · {c["category"]} · 逾期 {h:.0f} 小时' for c, h in over_72))
         n += 1
+    # 门店反馈超过 3 天没人回复：提醒负责人（每天最多一次）
+    due = fb.due_reminders(con, now())
+    if due:
+        ops = [r for r in due if r['owner'] == '运营总']
+        lines = lambda rs: '\n\n'.join(f"- F{r['id']}" + (f" #{r['case_id']}" if r['case_id'] else '')
+                                         + f" {r['store'] or ''} · {r['kind']}：{(r['content'] or '')[:40]}"
+                                         f"（{(r['created_at'] or '')[5:10]} 提出）" for r in rs)
+        if ops:
+            import hq
+            hq.notify_roles(['运营总'], '门店反馈待回复', f'### 门店反馈超过 {fb.REMIND_DAYS} 天未回复（{len(ops)} 条）\n\n'
+                            + lines(ops) + '\n\n回复：#编号 延期 3天 ／ #编号 改为 …… ／ #编号 回复 …… ／ F编号 回复 ……')
+            n += 1
+        to_supervision('门店反馈待回复', f'### 门店反馈超过 {fb.REMIND_DAYS} 天未回复（{len(due)} 条）\n\n' + lines(due)
+                       + '\n\n> 回复：@大树口碑助手 #编号 延期 3天 ／ #编号 改为 …… ／ #编号 回复 …… ／ F编号 回复 ……')
+        n += 1
+        for r in due:
+            con.execute('UPDATE store_feedback SET reminded_at=? WHERE id=?', (ts(), r['id']))
+        con.commit()
     if n:
         p1.export_ledger(con)
     return n
@@ -669,11 +910,25 @@ def listen():
                 log('转发监督群出错：', e)
             time.sleep(5)
 
+    class CardHandler(dingtalk_stream.CallbackHandler):
+        async def process(self, callback):
+            try:
+                data = callback.data if isinstance(callback.data, dict) else json.loads(callback.data or '{}')
+                out, uid, act = cards.parse_callback(data)
+                log(f'卡片点击：{out} {uid} {act or "（没认出按钮）"}；原始：{json.dumps(data, ensure_ascii=False)[:300]}')
+                tip = handle_card_action(uid, out, act)
+                if tip and uid:
+                    DT.send_uids([uid], 'sampleMarkdown', {'title': '大树口碑助手', 'text': tip})
+            except Exception as e:
+                log('处理卡片点击出错：', e)
+            return AckMessage.STATUS_OK, {}
+
     threading.Thread(target=ticker, daemon=True).start()
     threading.Thread(target=forwarder, daemon=True).start()
     cred = dingtalk_stream.Credential(DT.app_key, DT.app_secret)
     client = dingtalk_stream.DingTalkStreamClient(cred)
     client.register_callback_handler(dingtalk_stream.ChatbotMessage.TOPIC, Handler())
+    client.register_callback_handler('/v1.0/card/instances/callback', CardHandler())   # 卡片按钮回调
     log(f'执行追踪已启动（{ {"live": "正式", "pilot": "试点"}.get(p1.MODE, "测试")}模式），等待钉钉消息…')
     client.start_forever()
 
@@ -699,6 +954,27 @@ def cli(argv):
         uid = DT.userid(admins()[0])
         print(handle_message(uid, '测试店长', '1', 'private', [f'#{argv[1].lstrip("#")} ' + ' '.join(argv[2:])]))
         flush_forwards(force=True)
+    elif cmd == '测试卡片':
+        if not cards.enabled():
+            print('.env 里还没有填 CARD_TEMPLATE_ID')
+            return
+        c = con.execute('SELECT * FROM cases WHERE case_id=?', (int(argv[1].lstrip('#')),)).fetchone()
+        if not c:
+            print('没有这个编号')
+            return
+        case = p1.case_from_db(c)
+        case['deadline_dt'] = parse_dt(c['deadline']) if c['deadline'] else now()
+        title, text, _ = p1.build_message(case, p1.review_from_db(con, c['review_id']), p1.load_roster())
+        uids = [DT.userid(m) for m in admins()]
+        cards.deliver(con, c['case_id'], title, '> 测试卡片，只发给管理员\n\n' + text, card_status(con, c), uids=uids)
+        print(f'已把 #{c["case_id"]} 的卡片发给管理员，点按钮试试；服务日志里会有“卡片点击”记录')
+    elif cmd == '模拟点击':
+        uid = DT.userid(admins()[0])
+        cid, act = int(argv[1].lstrip('#')), (argv[2] if len(argv) > 2 else 'done')
+        print(handle_card_action(uid, f'kb{cid}-sim', act))
+        if len(argv) > 3:
+            print(handle_message(uid, '测试店长', '1', 'private', [' '.join(argv[3:])]))
+            flush_forwards(force=True)
     elif cmd == '从现在开始追踪':
         kv_set(con, 'track_since', ts())
         print(f'已设置：只追踪 {kv_get(con, "track_since")} 之后派发的差评，之前的不再提醒')
