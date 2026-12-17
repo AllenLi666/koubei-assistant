@@ -52,7 +52,7 @@ def deliver(con, case_id, title, content, status, uids=(), group_conv='', at_uid
     """给每个收件人各发一张卡片（私聊）；或发到群里并 @ 相关人。返回卡片数。出错抛异常，由调用方改发普通消息。"""
     ensure(con)
     # 卡片标题栏已经显示门店和类型，正文去掉开头重复的“### 【差评待处理】……”
-    content = re.sub(r'^###[^\n]*\n+', '', content.lstrip())
+    content = re.sub(r'^###[^\n]*\n+', '', content.lstrip(), count=1, flags=re.M)
     params = _params({'title': title, 'content': content, 'status': status, 'closed': 'false', 'case_id': case_id})
     targets = [('group', group_conv)] if group_conv else [('robot', u) for u in uids]
     n = 0
