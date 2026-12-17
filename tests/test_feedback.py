@@ -87,7 +87,7 @@ def main():
         check(p.returncode == 0 and len(cards) == 6, '6 条差评都用卡片发出')
         c0 = cards[0]
         pm = c0['cardData']['cardParamMap']
-        check(c0['cardTemplateId'] == 'tpl.schema' and c0['openSpaceId'] == f'dtv1.card//IM_ROBOT.{A}'
+        check(c0['cardTemplateId'] == 'tpl.schema' and c0['openSpaceId'] == f'dtv1.card//im_robot.{A}' and c0['userId'] == A
               and c0['callbackType'] == 'STREAM' and c0['imRobotOpenDeliverModel']['spaceType'] == 'IM_ROBOT',
               '卡片私聊发给管理员（测试模式），回调走 Stream')
         check(all(isinstance(v, str) for v in pm.values()) and pm['status'].startswith('⏳ 待处理')

@@ -51,6 +51,8 @@ def _params(d):
 def deliver(con, case_id, title, content, status, uids=(), group_conv='', at_uids=()):
     """给每个收件人各发一张卡片（私聊）；或发到群里并 @ 相关人。返回卡片数。出错抛异常，由调用方改发普通消息。"""
     ensure(con)
+    # 卡片标题栏已经显示门店和类型，正文去掉开头重复的“### 【差评待处理】……”
+    content = re.sub(r'^###[^\n]*\n+', '', content.lstrip())
     params = _params({'title': title, 'content': content, 'status': status, 'closed': 'false', 'case_id': case_id})
     targets = [('group', group_conv)] if group_conv else [('robot', u) for u in uids]
     n = 0
@@ -66,7 +68,8 @@ def deliver(con, case_id, title, content, status, uids=(), group_conv='', at_uid
                 dm['atUserIds'] = {u: u for u in at_uids}
             body['imGroupOpenDeliverModel'] = dm
         else:
-            body['openSpaceId'] = f'dtv1.card//IM_ROBOT.{sid}'
+            body['openSpaceId'] = f'dtv1.card//im_robot.{sid}'      # 与卡片平台“接入代码示例”一致
+            body['userId'] = sid
             body['imRobotOpenSpaceModel'] = {'supportForward': False}
             body['imRobotOpenDeliverModel'] = {'spaceType': 'IM_ROBOT', 'robotCode': DT.robot_code}
         r = DT._req(f'{rb.DT_API}/v1.0/card/instances/createAndDeliver', body, headers=_headers())
