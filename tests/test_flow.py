@@ -53,8 +53,8 @@ def main():
     for r in range(3, 10):
         if ws.cell(r, 4).value == '大树餐厅（合生汇店）':
             ws.cell(r, 3).value, ws.cell(r, 7).value, ws.cell(r, 8).value = '北京', '李厨', '13811112222'
-            ws.cell(r, 13).value, ws.cell(r, 14).value = '吴区总', '13800000000'
-            ws.cell(r, 18).value = '101'
+            ws.cell(r, 11).value, ws.cell(r, 12).value = '吴区总', '13800000000'
+            ws.cell(r, 16).value = '101'
     h = wb['总部人员']
     for r in range(2, h.max_row + 1):
         if h.cell(r, 1).value == '行政总厨':

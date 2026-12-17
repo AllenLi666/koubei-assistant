@@ -64,8 +64,8 @@ def main():
     ws = wb.worksheets[0]
     for r in range(3, 10):
         if ws.cell(r, 4).value == '大树餐厅（合生汇店）':
-            ws.cell(r, 11).value, ws.cell(r, 12).value = '周经理', '13811112222'
-            ws.cell(r, 13).value, ws.cell(r, 14).value = '吴区总', '13800000000'
+            ws.cell(r, 9).value, ws.cell(r, 10).value = '周经理', '13811112222'
+            ws.cell(r, 11).value, ws.cell(r, 12).value = '吴区总', '13800000000'
     wb.save(tmp / 'config' / '门店人员名单.xlsx')
 
     port = free_port()

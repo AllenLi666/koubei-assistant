@@ -151,7 +151,7 @@ def main():
         wb = load_workbook(tmp / 'config' / '门店人员名单.xlsx')
         ws = wb.worksheets[0]
         for r in range(2, 6):
-            ws.cell(r, 16).value = '是' if ws.cell(r, 4).value == '大树餐厅（景枫中心店）' else '否'
+            ws.cell(r, 14).value = '是' if ws.cell(r, 4).value == '大树餐厅（景枫中心店）' else '否'
         wb.save(tmp / 'config' / '门店人员名单.xlsx')
         log.write_text('')
         (tmp / '.env').write_text(envfile.replace('DISPATCH_MODE=test', 'DISPATCH_MODE=pilot'), encoding='utf-8')
