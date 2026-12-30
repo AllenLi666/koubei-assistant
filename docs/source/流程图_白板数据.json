@@ -1,0 +1,461 @@
+{
+ "说明": "大树口碑助手流程图的白板数据备份（2026-12-30）",
+ "链接": "https://claude.ai/artifact/RtyKEWhte6sCMdvMqSpKoP",
+ "elements": {
+  "e1": {
+   "size": "title",
+   "text": "大树口碑助手流程",
+   "type": "text",
+   "x": 0,
+   "y": -210
+  },
+  "e2": {
+   "size": "body",
+   "text": "每天派整改，每周补知识库，每月算门店绩效。\n**绿色**＝11 月 24 日以后新增；**橙色**＝升级通知；**黄色**＝知识库。\n按 2026-12-17 的代码整理，时间和天数以服务器 .env 为准。",
+   "type": "text",
+   "wrap": 740,
+   "x": 0,
+   "y": -132
+  },
+  "e3": {
+   "h": 136,
+   "text": "上线分三步走",
+   "type": "container",
+   "w": 776,
+   "x": 792,
+   "y": -200
+  },
+  "e4": {
+   "h": 500,
+   "text": "每天：差评变成门店当天的整改",
+   "type": "container",
+   "w": 1568,
+   "x": 0,
+   "y": 0
+  },
+  "e5": {
+   "h": 360,
+   "text": "每周、每月：报表发给谁",
+   "type": "container",
+   "w": 880,
+   "x": 0,
+   "y": 580
+  },
+  "e6": {
+   "h": 360,
+   "text": "每周：补知识库",
+   "type": "container",
+   "w": 664,
+   "x": 904,
+   "y": 580
+  },
+  "e7": {
+   "color": "gray",
+   "h": 88,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**测试**\n消息只发给管理员",
+   "type": "shape",
+   "w": 200,
+   "x": 816,
+   "y": -176
+  },
+  "e8": {
+   "color": "green",
+   "h": 88,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**试点**\n选定门店发真人\n其余发管理员",
+   "type": "shape",
+   "w": 200,
+   "x": 1080,
+   "y": -176
+  },
+  "e9": {
+   "color": "gray",
+   "h": 88,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**正式**\n全部门店发真人",
+   "type": "shape",
+   "w": 200,
+   "x": 1344,
+   "y": -176
+  },
+  "e10": {
+   "from": "e7",
+   "fromSide": "right",
+   "to": "e8",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e11": {
+   "from": "e8",
+   "fromSide": "right",
+   "to": "e9",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e12": {
+   "color": "gray",
+   "h": 130,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**09:30 下载**\n昨天全部门店的\n点评、美团评价",
+   "type": "shape",
+   "w": 200,
+   "x": 24,
+   "y": 90
+  },
+  "e13": {
+   "color": "gray",
+   "h": 130,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**AI 拆分**\n每条评价拆成\n问题点和表扬",
+   "type": "shape",
+   "w": 200,
+   "x": 288,
+   "y": 90
+  },
+  "e14": {
+   "color": "gray",
+   "h": 130,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**分流**\n食品安全：立即发\n3.5 星及以下：排队\n4 星及以上：进周报",
+   "type": "shape",
+   "w": 200,
+   "x": 552,
+   "y": 90
+  },
+  "e15": {
+   "color": "gray",
+   "h": 130,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**14:00 派发待办**\n出品发厨师长\n其他发店长",
+   "type": "shape",
+   "w": 200,
+   "x": 816,
+   "y": 90
+  },
+  "e16": {
+   "color": "gray",
+   "h": 130,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**门店回传**\n私聊回复 #编号\n和照片，转监督群",
+   "type": "shape",
+   "w": 200,
+   "x": 1080,
+   "y": 90
+  },
+  "e17": {
+   "color": "gray",
+   "h": 130,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**品牌部验收**\n在监督群回复\n通过或退回",
+   "type": "shape",
+   "w": 200,
+   "x": 1344,
+   "y": 90
+  },
+  "e18": {
+   "from": "e12",
+   "fromSide": "right",
+   "to": "e13",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e19": {
+   "from": "e13",
+   "fromSide": "right",
+   "to": "e14",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e20": {
+   "from": "e14",
+   "fromSide": "right",
+   "to": "e15",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e21": {
+   "from": "e15",
+   "fromSide": "right",
+   "to": "e16",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e22": {
+   "from": "e16",
+   "fromSide": "right",
+   "to": "e17",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e23": {
+   "bends": [
+    "v",
+    -108
+   ],
+   "dash": true,
+   "from": "e17",
+   "label": "退回，加 24 小时",
+   "to": "e16",
+   "type": "arrow"
+  },
+  "e24": {
+   "color": "orange",
+   "h": 150,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**累计升级**\n同类问题达到门槛\n→ 行政总厨、饮品研发、工程、区域总等",
+   "type": "shape",
+   "w": 200,
+   "x": 288,
+   "y": 320
+  },
+  "e25": {
+   "color": "green",
+   "h": 150,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**只需回复**\n没说具体问题的差评\n只回复顾客\n不用回传",
+   "type": "shape",
+   "w": 200,
+   "x": 552,
+   "y": 320
+  },
+  "e26": {
+   "color": "green",
+   "h": 150,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**同时通知上级**\n30 天内复发：\n区域经理\n需上报：\n区域经理、区域总",
+   "type": "shape",
+   "w": 200,
+   "x": 816,
+   "y": 320
+  },
+  "e27": {
+   "color": "green",
+   "h": 150,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**执行有困难**\n#编号 反馈 原因\n品牌部或运营总\n延期、改要求或回复",
+   "type": "shape",
+   "w": 200,
+   "x": 1080,
+   "y": 320
+  },
+  "e28": {
+   "color": "orange",
+   "h": 150,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**逾期升级**\n截止前 2h 提醒店长\n逾期 24h 区域经理\n48h 区域总\n72h 监督群列出",
+   "type": "shape",
+   "w": 200,
+   "x": 1344,
+   "y": 320
+  },
+  "e29": {
+   "from": "e13",
+   "fromSide": "bottom",
+   "to": "e24",
+   "toSide": "top",
+   "type": "arrow"
+  },
+  "e30": {
+   "from": "e14",
+   "fromSide": "bottom",
+   "to": "e25",
+   "toSide": "top",
+   "type": "arrow"
+  },
+  "e31": {
+   "from": "e15",
+   "fromSide": "bottom",
+   "to": "e26",
+   "toSide": "top",
+   "type": "arrow"
+  },
+  "e32": {
+   "from": "e16",
+   "fromSide": "bottom",
+   "to": "e27",
+   "toSide": "top",
+   "type": "arrow"
+  },
+  "e33": {
+   "bends": [
+    "v",
+    110
+   ],
+   "from": "e16",
+   "label": "超时",
+   "to": "e28",
+   "type": "arrow"
+  },
+  "e34": {
+   "cols": {
+    "c1": {
+     "at": 1,
+     "w": 190
+    },
+    "c2": {
+     "at": 2,
+     "w": 190
+    },
+    "c3": {
+     "at": 3,
+     "w": 450
+    }
+   },
+   "fills": {
+    "r5": {
+     "c2": "green"
+    },
+    "r6": {
+     "c2": "green"
+    },
+    "r7": {
+     "c2": "green"
+    }
+   },
+   "rows": {
+    "r1": {
+     "at": 1,
+     "c1": "时间",
+     "c2": "报表",
+     "c3": "发给"
+    },
+    "r2": {
+     "at": 2,
+     "c1": "周一",
+     "c2": "运营总周报",
+     "c3": "运营总、品牌部；区域总只看自己区域"
+    },
+    "r3": {
+     "at": 3,
+     "c1": "周一",
+     "c2": "创始人周报",
+     "c3": "创始人、合伙人、品牌部"
+    },
+    "r4": {
+     "at": 4,
+     "c1": "周三",
+     "c2": "门店周报",
+     "c3": "每家店的店长、厨师长"
+    },
+    "r5": {
+     "at": 5,
+     "c1": "周一",
+     "c2": "门店问题台账",
+     "c3": "品牌部、品牌总、运营总"
+    },
+    "r6": {
+     "at": 6,
+     "c1": "周一",
+     "c2": "门店反馈清单",
+     "c3": "品牌部、品牌总、运营总"
+    },
+    "r7": {
+     "at": 7,
+     "c1": "1 日初版，4 日定版",
+     "c2": "门店绩效",
+     "c3": "品牌部、品牌总、运营总；店长看自己的"
+    }
+   },
+   "size": "body",
+   "type": "table",
+   "x": 24,
+   "y": 604
+  },
+  "e35": {
+   "color": "yellow",
+   "h": 120,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**① 系统找缺口**\n没办法、没覆盖、新问题\n缺量化卡、标准有误",
+   "type": "shape",
+   "w": 240,
+   "x": 928,
+   "y": 604
+  },
+  "e36": {
+   "color": "yellow",
+   "h": 120,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**② 周一发待补清单**\n给品牌总、运营总\n附门店的做法",
+   "type": "shape",
+   "w": 240,
+   "x": 1304,
+   "y": 604
+  },
+  "e37": {
+   "color": "yellow",
+   "h": 120,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**③ 下周一前交回**\n导入知识库",
+   "type": "shape",
+   "w": 240,
+   "x": 1304,
+   "y": 796
+  },
+  "e38": {
+   "color": "yellow",
+   "h": 120,
+   "kind": "rounded",
+   "size": "body",
+   "text": "**④ 按新标准写整改**\n没补上的下周再列",
+   "type": "shape",
+   "w": 240,
+   "x": 928,
+   "y": 796
+  },
+  "e39": {
+   "bends": [
+    "v",
+    90
+   ],
+   "from": "e15",
+   "to": "e35",
+   "type": "arrow"
+  },
+  "e40": {
+   "from": "e35",
+   "fromSide": "right",
+   "to": "e36",
+   "toSide": "left",
+   "type": "arrow"
+  },
+  "e41": {
+   "from": "e36",
+   "fromSide": "bottom",
+   "to": "e37",
+   "toSide": "top",
+   "type": "arrow"
+  },
+  "e42": {
+   "from": "e37",
+   "fromSide": "left",
+   "to": "e38",
+   "toSide": "right",
+   "type": "arrow"
+  },
+  "e43": {
+   "from": "e38",
+   "fromSide": "top",
+   "to": "e35",
+   "toSide": "bottom",
+   "type": "arrow"
+  }
+ }
+}
