@@ -101,6 +101,16 @@ class DingTalk:
         self.mobiles = [m.strip() for m in env.get('DINGTALK_NOTIFY_MOBILES', '').split(',') if m.strip()]
         self._token, self._token_exp = '', 0
         self._uid = {}
+        # 抄送：发给别人的消息另发一份给这些人过目。CC_MOBILES 没填时，试点模式抄送管理员；填 off 关闭
+        cc = env.get('CC_MOBILES', '').strip()
+        if cc.lower() == 'off':
+            self.cc_mobiles = []
+        elif cc:
+            self.cc_mobiles = [m.strip() for m in cc.replace('，', ',').split(',') if m.strip()]
+        else:
+            pilot = env.get('DISPATCH_MODE', '').strip().lower() == 'pilot'
+            self.cc_mobiles = list(self.mobiles) if pilot else []
+        self.namer = None          # 手机号 → “门店 角色 姓名”，由 phase1 提供
 
     @property
     def ready(self):
@@ -168,7 +178,32 @@ class DingTalk:
         return self.send('sampleFile', {'mediaId': self.upload_file(path), 'fileName': path.name,
                                         'fileType': path.suffix.lstrip('.') or 'xlsx'}, mobiles)
 
-    def send(self, msg_key, msg_param, mobiles=None):
+    def who(self, mobile):
+        try:
+            name = self.namer(mobile) if self.namer else ''
+        except Exception:
+            name = ''
+        return name or f'{mobile[:3]}****{mobile[-4:]}'
+
+    def cc_copy(self, msg_key, msg_param, who, skip_uids=()):
+        """把刚发出去的消息抄送一份，开头写明发给了谁。失败只记日志，不影响正式消息。"""
+        for m in self.cc_mobiles:
+            try:
+                uid = self.userid(m)
+                if uid in skip_uids:           # 本来就收到了，不重复发
+                    continue
+                if msg_key == 'sampleMarkdown':
+                    param = {'title': '抄送 · ' + msg_param.get('title', ''),
+                             'text': f'> 📋 抄送给你过目：已发给 {who}\n\n' + msg_param.get('text', '')}
+                    self.send_uids([uid], msg_key, param, cc=False)
+                else:
+                    self.send_uids([uid], 'sampleMarkdown', {
+                        'title': '抄送', 'text': f'> 📋 抄送给你过目：下面这个文件或图片已发给 {who}'}, cc=False)
+                    self.send_uids([uid], msg_key, msg_param, cc=False)
+            except Exception as e:
+                log('抄送失败（不影响正式消息）：', e)
+
+    def send(self, msg_key, msg_param, mobiles=None, cc=True):
         uids = [self.userid(m) for m in (mobiles or self.mobiles)]
         r = self._req(f'{DT_API}/v1.0/robot/oToMessages/batchSend',
                       {'robotCode': self.robot_code, 'userIds': uids, 'msgKey': msg_key,
@@ -179,9 +214,12 @@ class DingTalk:
         bad = (r.get('invalidStaffIdList') or []) + (r.get('flowControlledStaffIdList') or [])
         if bad:
             log(f'⚠ 有 {len(bad)} 人没收到（不在应用可见范围或被限流）')
+        if cc and self.cc_mobiles:
+            who = '、'.join(self.who(m) for m in (mobiles or self.mobiles))
+            self.cc_copy(msg_key, msg_param, who + (f'（⚠ 其中 {len(bad)} 人没收到）' if bad else ''), uids)
         return True
 
-    def send_uids(self, uids, msg_key, msg_param):
+    def send_uids(self, uids, msg_key, msg_param, cc=True):
         """按钉钉 userId 私聊发送（店长回复时已知 userId，不必再查手机号）。"""
         r = self._req(f'{DT_API}/v1.0/robot/oToMessages/batchSend',
                       {'robotCode': self.robot_code, 'userIds': list(uids), 'msgKey': msg_key,
@@ -189,6 +227,9 @@ class DingTalk:
                       headers={'x-acs-dingtalk-access-token': self.token()})
         if not r.get('processQueryKey'):
             raise RuntimeError(f'钉钉发送失败：{r}')
+        if cc and self.cc_mobiles:
+            ms = [self.mobile_of(u) for u in uids]
+            self.cc_copy(msg_key, msg_param, '、'.join(self.who(m) if m else u for m, u in zip(ms, uids)), uids)
         return True
 
     def group_send(self, open_conversation_id, msg_key, msg_param):
@@ -199,6 +240,8 @@ class DingTalk:
                       headers={'x-acs-dingtalk-access-token': self.token()})
         if not r.get('processQueryKey'):
             raise RuntimeError(f'群消息发送失败：{r}')
+        if self.cc_mobiles:
+            self.cc_copy(msg_key, msg_param, '监督群')
         return True
 
     def download_file(self, download_code):
@@ -218,11 +261,11 @@ class DingTalk:
                 return m
         return None
 
-    def markdown(self, title, text, mobiles=None):
-        return self.send('sampleMarkdown', {'title': title, 'text': text}, mobiles)
+    def markdown(self, title, text, mobiles=None, cc=True):
+        return self.send('sampleMarkdown', {'title': title, 'text': text}, mobiles, cc)
 
-    def image(self, png, mobiles=None):
-        return self.send('sampleImageMsg', {'photoURL': self.upload_image(png)}, mobiles)
+    def image(self, png, mobiles=None, cc=True):
+        return self.send('sampleImageMsg', {'photoURL': self.upload_image(png)}, mobiles, cc)
 
 
 DT = DingTalk(ENV)
@@ -418,8 +461,8 @@ async def ensure_login(page):
                     f'二维码约 {QR_REFRESH_SEC // 60} 分钟有效'
                     + (f'，过期会自动重发（还剩 {left} 次）' if left else '，这是最后一次') +
                     '  \n\n> 任意一人扫码即可，扫码后服务器会自动继续下载评价',
-                    mobiles=qr_to)
-        DT.image(png, mobiles=qr_to)
+                    mobiles=qr_to, cc=False)          # 登录二维码不抄送
+        DT.image(png, mobiles=qr_to, cc=False)
         log(f'已发送第 {rnd} 次登录二维码，等待扫码…')
 
         deadline = time.time() + QR_REFRESH_SEC
@@ -430,7 +473,7 @@ async def ensure_login(page):
                 if await is_logged_in(page):
                     log('扫码登录成功')
                     try:
-                        DT.markdown('经营宝登录成功', '✅ 经营宝已登录，其他人不用再扫码', mobiles=qr_to)
+                        DT.markdown('经营宝登录成功', '✅ 经营宝已登录，其他人不用再扫码', mobiles=qr_to, cc=False)
                     except Exception as e:
                         log('登录成功通知发送失败：', e)
                     return True

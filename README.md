@@ -89,6 +89,7 @@ python3 tests/test_phase1.py
 | `DINGTALK_GROUP_WEBHOOK` / `DINGTALK_GROUP_SECRET` | 派发群的自定义机器人 |
 | `DASHSCOPE_API_KEY` / `AI_MODEL` | 阿里云百炼 Key，模型默认 `qwen-plus` |
 | `DISPATCH_MODE` | `test`（发群不 @）/ `live`（@ 店长） |
+| `CC_MOBILES` | 抄送给谁过目；留空 = 试点模式抄送管理员，`off` = 关闭 |
 | `DISPATCH_CHANNEL` | `group` / `private`；配置了群机器人默认 group |
 | `STORE_ROSTER` | 门店人员名单 xlsx，留空 = `config/门店人员名单.xlsx` |
 | `STAR_MUST_HANDLE` / `STAR_AI_CHECK` | 必须处理的星级上限（3.5）/ 交给 AI 判断的上限（4.5） |
