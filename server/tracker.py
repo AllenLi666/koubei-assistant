@@ -884,6 +884,11 @@ def listen():
                     f'{" ".join(texts)[:60]} 图片{len(codes)}')
                 if reply:
                     self.reply_markdown('大树口碑助手', reply, msg)
+                    if DT.cc_mobiles:                    # 机器人的回复也抄送，连同对方说的话
+                        where = '监督群里的' if str(msg.conversation_type) == '2' else ''
+                        said = ' '.join(texts)[:200] + (f'（图片 {len(codes)} 张）' if codes else '')
+                        DT.cc_copy('sampleMarkdown', {'title': '机器人回复', 'text': f'**对方说**：{said}\n\n**机器人回复**：\n\n{reply}'},
+                                   f'{where}{msg.sender_nick or msg.sender_staff_id}', [msg.sender_staff_id])
             except Exception as e:
                 log('处理消息出错：', e)
                 try:

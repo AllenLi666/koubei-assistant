@@ -265,6 +265,25 @@ def live_for(info):
     return MODE == 'live' or (MODE == 'pilot' and is_pilot(info))
 
 
+def name_of_mobile(mobile):
+    """手机号 → “门店 角色 姓名”，抄送时写明发给了谁。同一人管多家店时只写角色和姓名。"""
+    out = []
+    for v in {id(x): x for x in load_roster().values()}.values():
+        for role, nk, mk in (('店长', 'manager', 'manager_mobile'), ('厨师长', 'chef', 'chef_mobile'),
+                             ('区域经理', 'area_mgr', 'area_mgr_mobile'), ('区域总', 'area_head', 'area_head_mobile')):
+            if (v.get(mk) or '').split('.')[0] == mobile:
+                out.append(f"{v['store'] if role in ('店长', '厨师长') else ''}{role} {v.get(nk, '')}".strip())
+    if not out:
+        import hq
+        out = [f'{role} {n}'.strip() for role, ps in hq.load_hq().items() for n, m in ps if m == mobile]
+    if not out and mobile in rb.DT.mobiles:
+        out = ['管理员']
+    return ' / '.join(dict.fromkeys(out))
+
+
+rb.DT.namer = name_of_mobile
+
+
 def pilot_names(roster):
     return sorted({v['store'] for v in roster.values() if is_pilot(v)})
 
@@ -464,7 +483,7 @@ def recipients(info, category):
     chef = ('厨师长', info.get('chef', ''), info.get('chef_mobile', ''))
     if '食品安全' in cats or ('出品' in cats and len(set(cats) - {'出品'}) > 0):
         return [mgr] + ([chef] if chef[2] else [])
-    if cats == ['出品']:
+    if set(cats) == {'出品'}:          # 调用方会传“主类型 + 全部类型”，可能重复，不能直接和 ['出品'] 比
         return [chef] if chef[2] else [mgr]
     return [mgr]
 

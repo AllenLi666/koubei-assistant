@@ -81,6 +81,9 @@ def deliver(con, case_id, title, content, status, uids=(), group_conv='', at_uid
                     (out, case_id, sid if kind == 'robot' else '', kind, time.strftime('%Y-%m-%dT%H:%M:%S')))
         con.commit()
         n += 1
+    if DT.cc_mobiles and targets:                 # 抄送一份普通消息（不带按钮，免得误点）
+        who = '监督群' if group_conv else '、'.join(DT.who(DT.mobile_of(u)) if DT.mobile_of(u) else u for u in uids)
+        DT.cc_copy('sampleMarkdown', {'title': title, 'text': f'### {title}\n\n{content}'}, who, uids)
     return n
 
 

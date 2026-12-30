@@ -151,6 +151,11 @@ def main():
         cases = [x for x in m if '【差评待处理】' in (x['text'] or '')]
         bj = [x for x in cases if '北京·' in x['text'] and '出品' in x['title']]
         check(bj and all('厨师长 李厨' in x['text'] for x in bj), '出品类发给厨师长（名单有厨师长时）')
+        code = ("import phase1 as p; i={'manager':'店','manager_mobile':'1','chef':'厨','chef_mobile':'2'}; "
+                "f=lambda c: ','.join(r[2] for r in p.recipients(i, c)); "
+                "print('收件', f(['出品','出品']), f(['出品','服务']), f(['服务','服务']))")
+        out = subprocess.run([sys.executable, '-c', code], cwd=tmp, env=env, capture_output=True, text=True).stdout
+        check('收件 2 1,2 1' in out, '试点/正式模式：只有出品问题时只发厨师长（类型重复传入也对），混合问题两人都发')
         sh = [x for x in cases if '上海·大树餐厅（合生汇店）' in x['text']]
         check(sh and all('李厨' not in x['text'] and '不在人员名单' in x['text'] for x in sh),
               '上海合生汇不会按名字错认成北京合生汇的人')
