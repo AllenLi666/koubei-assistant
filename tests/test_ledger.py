@@ -138,6 +138,11 @@ def main():
         check(len(cc) == 1 and '区域经理' in cc[0]['text'], '复发抄送区域经理（测试模式发管理员并注明）')
         r5 = con.execute('SELECT recur_n, recur_prev, recur_key FROM cases WHERE case_id=?', (c5,)).fetchone()
         check(tuple(r5) == (2, c1, 'B1 偏咸·炭烧蜜汁叉烧'), '复发记入数据库（叉烧、蜜汁叉烧统一成菜单名）')
+        code = ("import phase1 as p, ledger as l; con=p.db_connect(); "
+                f"g=lambda: l.recurrence(con, con.execute('SELECT * FROM cases WHERE case_id={c5}').fetchone())[0]; "
+                "a=g(); p.MODE='pilot'; b=g(); "
+                f"con.execute(\"UPDATE cases SET mode='live' WHERE case_id={c1}\"); print('次数', a, b, g()); con.rollback()")
+        check('次数 2 1 2' in run('-c', code).stdout, '试点后：测试期的单不算复发，真正发给过门店的才算')
 
         # 派发时间按评价日期放回 11 月，测试结果不随运行日期变化
         con.execute("UPDATE cases SET sent_at='2026-11-20T14:00:00+08:00' WHERE case_id=?", (c5,))

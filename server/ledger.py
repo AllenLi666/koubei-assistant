@@ -103,9 +103,11 @@ def recurrence(con, case):
         return 1, None, None
     day = dt.date.fromisoformat(r['review_date'])
     start = (day - dt.timedelta(days=RECUR_DAYS)).isoformat()
+    # 试点/正式后，测试期的单没发给过门店，不能算“上一次”（和台账口径一致）
+    live_only = " AND c.mode = 'live'" if p1.MODE in ('live', 'pilot') else ''
     prior = con.execute("""SELECT c.*, r.review_date FROM cases c JOIN reviews r ON r.review_id = c.review_id
                            WHERE c.case_id < ? AND c.sent_at IS NOT NULL AND c.status != '仅回复' AND r.review_date >= ? AND r.review_date <= ?
-                           AND COALESCE(NULLIF(r.store_id, ''), r.store) = ? ORDER BY c.case_id DESC""",
+                           AND COALESCE(NULLIF(r.store_id, ''), r.store) = ?""" + live_only + ' ORDER BY c.case_id DESC',
                         (case['case_id'], start, day.isoformat(), store_key(r))).fetchall()
     pk = {c['case_id']: keys_of(review_info(con, c['review_id'])[1]) for c in prior}
     best = (1, None, None)
