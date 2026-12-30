@@ -464,7 +464,7 @@ def recipients(info, category):
     chef = ('厨师长', info.get('chef', ''), info.get('chef_mobile', ''))
     if '食品安全' in cats or ('出品' in cats and len(set(cats) - {'出品'}) > 0):
         return [mgr] + ([chef] if chef[2] else [])
-    if cats == ['出品']:
+    if set(cats) == {'出品'}:          # 调用方会传“主类型 + 全部类型”，可能重复，不能直接和 ['出品'] 比
         return [chef] if chef[2] else [mgr]
     return [mgr]
 
